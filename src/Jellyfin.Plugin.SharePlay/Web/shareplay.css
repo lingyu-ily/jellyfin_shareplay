@@ -1,0 +1,397 @@
+/* Jellyfin SharePlay Plugin Styles */
+
+/* Share button injected onto Jellyfin native item detail action bar */
+.jf-shareplay-detail-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+}
+
+.jf-shareplay-detail-btn svg {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+}
+
+/* =========================================================
+   SharePlay Viewer Mode: Keep native item details & player,
+   hide navigation away from the shared video & write controls
+   ========================================================= */
+html.jf-shareplay-mode .mainDrawerButton,
+html.jf-shareplay-mode .headerHomeButton,
+html.jf-shareplay-mode .headerSearchButton,
+html.jf-shareplay-mode .headerUserButton,
+html.jf-shareplay-mode .headerCastButton,
+html.jf-shareplay-mode .headerSyncPlayButton,
+html.jf-shareplay-mode .headerBackButton,
+html.jf-shareplay-mode .mainDrawer,
+html.jf-shareplay-mode [data-action="favorite"],
+html.jf-shareplay-mode [data-action="played"],
+html.jf-shareplay-mode [data-action="edit"],
+html.jf-shareplay-mode [data-action="delete"],
+html.jf-shareplay-mode [data-action="addtoplaylist"],
+html.jf-shareplay-mode .btnUserData,
+html.jf-shareplay-mode .btnDownload,
+html.jf-shareplay-mode .btnMoreCommands,
+html.jf-shareplay-mode #similarCollapsible,
+html.jf-shareplay-mode #specialsCollapsible,
+html.jf-shareplay-mode #childrenCollapsible,
+html.jf-shareplay-mode #nextUpCollapsible,
+html.jf-shareplay-mode .similarSection,
+html.jf-shareplay-mode .nextUpSection,
+html.jf-shareplay-mode .jf-shareplay-detail-btn {
+    display: none !important;
+}
+
+/* Disable clickable cross-navigation links on details page while keeping visual info intact */
+html.jf-shareplay-mode .parentName a,
+html.jf-shareplay-mode .itemGenres a,
+html.jf-shareplay-mode .itemStudios a,
+html.jf-shareplay-mode .itemLinks a,
+html.jf-shareplay-mode .personCard a,
+html.jf-shareplay-mode .personCard .cardBox {
+    pointer-events: none !important;
+    cursor: default !important;
+}
+
+/* Compact top-right status pill in SharePlay Viewer Mode */
+#jf-shareplay-viewer-banner {
+    position: fixed;
+    top: 12px;
+    right: 16px;
+    z-index: 99990;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(18, 22, 30, 0.88);
+    border: 1px solid rgba(0, 164, 220, 0.45);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    color: #f3f4f6;
+    font-size: 0.84rem;
+    line-height: 1.2;
+}
+
+#jf-shareplay-viewer-banner .jf-sp-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #00a4dc;
+    box-shadow: 0 0 8px #00a4dc;
+    flex-shrink: 0;
+}
+
+#jf-shareplay-viewer-banner .jf-sp-exit-btn {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.16s ease;
+}
+
+#jf-shareplay-viewer-banner .jf-sp-exit-btn:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+/* Hide viewer status pill when fullscreen video OSD is hidden */
+html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner {
+    opacity: 0.28;
+    transition: opacity 0.2s ease;
+}
+
+html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner:hover {
+    opacity: 1;
+}
+
+/* =========================================================
+   Share Link Creation & Management Modal
+   ========================================================= */
+.jf-sp-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    background: rgba(0, 0, 0, 0.75);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+
+.jf-sp-modal-card {
+    width: 100%;
+    max-width: 540px;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 24px;
+    border-radius: 14px;
+    background: #181b24;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    color: #f3f4f6;
+    font-family: inherit;
+}
+
+.jf-sp-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.jf-sp-modal-title {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.jf-sp-modal-subtitle {
+    margin: 4px 0 0 0;
+    font-size: 0.88rem;
+    color: rgba(255, 255, 255, 0.68);
+}
+
+.jf-sp-close-btn {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 1.4rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 6px;
+}
+
+.jf-sp-close-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+}
+
+.jf-sp-field {
+    margin-bottom: 14px;
+}
+
+.jf-sp-label {
+    display: block;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.85);
+    margin-bottom: 6px;
+}
+
+.jf-sp-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.jf-sp-preset-btn {
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e5e7eb;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.jf-sp-preset-btn.active {
+    background: #00a4dc;
+    border-color: #00a4dc;
+    color: #ffffff;
+}
+
+.jf-sp-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+@media (max-width: 520px) {
+    .jf-sp-row {
+        grid-template-columns: 1fr;
+    }
+}
+
+.jf-sp-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+    font-size: 0.9rem;
+    outline: none;
+}
+
+.jf-sp-input:focus {
+    border-color: #00a4dc;
+}
+
+.jf-sp-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 16px;
+}
+
+.jf-sp-btn {
+    padding: 9px 16px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.jf-sp-btn-primary {
+    background: #00a4dc;
+    color: #ffffff;
+}
+
+.jf-sp-btn-primary:hover:not(:disabled) {
+    background: #00b8f5;
+}
+
+.jf-sp-btn-secondary {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #e5e7eb;
+}
+
+.jf-sp-btn-secondary:hover {
+    background: rgba(255, 255, 255, 0.16);
+}
+
+.jf-sp-btn-danger {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+    padding: 5px 10px;
+    font-size: 0.8rem;
+}
+
+.jf-sp-btn-danger:hover {
+    background: rgba(239, 68, 68, 0.3);
+    color: #ffffff;
+}
+
+.jf-sp-result-box {
+    margin-top: 16px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: rgba(0, 164, 220, 0.14);
+    border: 1px solid rgba(0, 164, 220, 0.4);
+}
+
+.jf-sp-result-url-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.jf-sp-result-url {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.35);
+    color: #ffffff;
+    font-size: 0.85rem;
+}
+
+.jf-sp-error {
+    margin-top: 10px;
+    font-size: 0.86rem;
+    color: #f87171;
+}
+
+.jf-sp-existing-section {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.jf-sp-existing-title {
+    margin: 0 0 10px 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.88);
+}
+
+.jf-sp-link-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.jf-sp-link-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.82rem;
+}
+
+.jf-sp-link-meta {
+    min-width: 0;
+    flex: 1;
+}
+
+.jf-sp-link-meta-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+}
+
+.jf-sp-status-tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.jf-sp-status-active {
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+}
+
+.jf-sp-status-inactive {
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.jf-sp-link-ops {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.jf-sp-btn-sm {
+    padding: 5px 10px;
+    font-size: 0.8rem;
+}

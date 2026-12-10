@@ -1,0 +1,370 @@
+using System.Text.Json;
+using Jellyfin.Plugin.SharePlay.Services;
+using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Net;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.SharePlay.Middleware;
+
+/// <summary>
+/// Enforces strict single-item, time-limited, default-deny isolation for all requests authenticated
+/// as the managed SharePlay account or carrying any SharePlay grant token.
+/// </summary>
+public sealed class SharePlayAccessGuardMiddleware
+{
+    /// <summary>
+    /// Response header set when a SharePlay token has expired or been revoked.
+    /// </summary>
+    public const string ExpiredHeader = "X-Jellyfin-SharePlay-Expired";
+
+    /// <summary>
+    /// Response header set when a SharePlay grant attempts to access a forbidden route or item.
+    /// </summary>
+    public const string BlockedHeader = "X-Jellyfin-SharePlay-Blocked";
+
+    private const string EmptyQueryResultJson = "{\"Items\":[],\"TotalRecordCount\":0,\"StartIndex\":0}";
+    private const string EmptyArrayJson = "[]";
+    private const string EmptyThemeMediaJson =
+        "{\"ThemeVideosResult\":{\"Items\":[],\"TotalRecordCount\":0,\"StartIndex\":0},"
+        + "\"ThemeSongsResult\":{\"Items\":[],\"TotalRecordCount\":0,\"StartIndex\":0},"
+        + "\"SoundtrackSongsResult\":{\"Items\":[],\"TotalRecordCount\":0,\"StartIndex\":0}}";
+
+    private readonly RequestDelegate _next;
+    private readonly ILogger<SharePlayAccessGuardMiddleware> _logger;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SharePlayAccessGuardMiddleware"/> class.
+    /// </summary>
+    public SharePlayAccessGuardMiddleware(
+        RequestDelegate next,
+        ILogger<SharePlayAccessGuardMiddleware> logger)
+    {
+        _next = next;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Evaluates incoming requests and enforces single-item isolation for SharePlay sessions.
+    /// </summary>
+    public async Task InvokeAsync(
+        HttpContext context,
+        IShareAccountService accountService,
+        IShareLinkService linkService,
+        IServerConfigurationManager serverConfigurationManager,
+        IAuthorizationContext authorizationContext,
+        ITranscodeManager transcodeManager)
+    {
+        var baseUrl = serverConfigurationManager.GetNetworkConfiguration().BaseUrl;
+        var classification = SharePlayRequestClassifier.Classify(
+            context.Request.Method,
+            context.Request.Path.Value,
+            context.Request.Query,
+            baseUrl);
+
+        // Never interfere with index.html loading or SharePlay's own endpoints (which enforce their own auth).
+        if (classification.Category is SharePlayRequestCategory.WebIndexHtml
+            or SharePlayRequestCategory.SharePlayPluginRoute)
+        {
+            await _next(context).ConfigureAwait(false);
+            return;
+        }
+
+        AuthorizationInfo authInfo;
+        try
+        {
+            authInfo = await authorizationContext.GetAuthorizationInfo(context).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Unable to resolve authorization info while evaluating SharePlay guard.");
+            authInfo = new AuthorizationInfo { IsAuthenticated = false };
+        }
+
+        var token = authInfo.Token;
+        var isShareUser = authInfo.IsAuthenticated && !authInfo.IsApiKey && accountService.IsShareUser(authInfo.UserId);
+        var isKnownShareToken = !string.IsNullOrWhiteSpace(token) && linkService.IsKnownShareToken(token);
+
+        // Non-SharePlay callers (regular users, admins, API keys, GuestVisit, anonymous) pass straight through.
+        if (!isShareUser && !isKnownShareToken)
+        {
+            await _next(context).ConfigureAwait(false);
+            return;
+        }
+
+        // Resolve active grant — if disabled, expired, revoked, or unknown, reject immediately.
+        var activeContext = linkService.TryResolveActiveGrant(token);
+        if (activeContext is null)
+        {
+            _logger.LogInformation(
+                "Rejected expired/invalid SharePlay token on {Method} {Path}",
+                context.Request.Method,
+                context.Request.Path.Value);
+            await WriteJsonErrorAsync(
+                context,
+                StatusCodes.Status401Unauthorized,
+                ExpiredHeader,
+                "ShareLinkExpired",
+                "此分享連結已過期或已被撤銷。").ConfigureAwait(false);
+            return;
+        }
+
+        var grant = activeContext.Grant;
+        var shareUserId = authInfo.UserId;
+
+        switch (classification.Category)
+        {
+            case SharePlayRequestCategory.SystemBootstrapRead:
+            case SharePlayRequestCategory.DisplayPreferencesRead:
+            case SharePlayRequestCategory.PlaybackPing:
+                await _next(context).ConfigureAwait(false);
+                return;
+
+            case SharePlayRequestCategory.SelfUserRead:
+            case SharePlayRequestCategory.SelfUserImageRead:
+                if (!classification.RouteUserId.HasValue || classification.RouteUserId.Value == shareUserId)
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.SafeNoOpWrite:
+                context.Response.StatusCode = StatusCodes.Status204NoContent;
+                return;
+
+            case SharePlayRequestCategory.PlaybackStartOrProgress:
+                await HandlePlaybackProgressNoOpAsync(context, transcodeManager).ConfigureAwait(false);
+                return;
+
+            case SharePlayRequestCategory.PlaybackStopped:
+                await HandlePlaybackStoppedNoOpAsync(context, grant.DeviceId, transcodeManager).ConfigureAwait(false);
+                return;
+
+            case SharePlayRequestCategory.ActiveEncodingsDelete:
+                await HandleActiveEncodingsDeleteAsync(context, grant.DeviceId, transcodeManager).ConfigureAwait(false);
+                return;
+
+            case SharePlayRequestCategory.ItemPlaybackOrStream:
+                if (classification.ItemId.HasValue && classification.ItemId.Value == grant.AllowedItemId)
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ItemMetadataRead:
+                if (classification.ItemId.HasValue
+                    && grant.AllowsMetadata(classification.ItemId.Value)
+                    && (!classification.RouteUserId.HasValue || classification.RouteUserId.Value == shareUserId))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ItemImageRead:
+                if (classification.ItemId.HasValue && grant.AllowsImage(classification.ItemId.Value))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.EmptyQueryResult:
+                await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
+                return;
+
+            case SharePlayRequestCategory.EmptyArrayResult:
+                await WriteRawJsonAsync(context, EmptyArrayJson).ConfigureAwait(false);
+                return;
+
+            case SharePlayRequestCategory.EmptyThemeMediaResult:
+                await WriteRawJsonAsync(context, EmptyThemeMediaJson).ConfigureAwait(false);
+                return;
+        }
+
+        _logger.LogInformation(
+            "Blocked SharePlay grant {GrantId} (allowed item {AllowedItemId}) from {Method} {Path}",
+            grant.GrantId,
+            grant.AllowedItemId,
+            context.Request.Method,
+            context.Request.Path.Value);
+
+        await WriteJsonErrorAsync(
+            context,
+            StatusCodes.Status403Forbidden,
+            BlockedHeader,
+            "ShareScopeForbidden",
+            "此分享連結僅授權觀看指定的單一影片。").ConfigureAwait(false);
+    }
+
+    private async Task HandlePlaybackProgressNoOpAsync(HttpContext context, ITranscodeManager transcodeManager)
+    {
+        var (playSessionId, isPaused) = await TryExtractPlaySessionInfoAsync(context).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(playSessionId))
+        {
+            try
+            {
+                transcodeManager.PingTranscodingJob(playSessionId, isPaused);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Unable to ping transcoding job {PlaySessionId} for SharePlay.", playSessionId);
+            }
+        }
+
+        context.Response.StatusCode = StatusCodes.Status204NoContent;
+    }
+
+    private async Task HandlePlaybackStoppedNoOpAsync(
+        HttpContext context,
+        string grantDeviceId,
+        ITranscodeManager transcodeManager)
+    {
+        var (playSessionId, _) = await TryExtractPlaySessionInfoAsync(context).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(playSessionId))
+        {
+            try
+            {
+                await transcodeManager.KillTranscodingJobs(grantDeviceId, playSessionId, _ => true).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Unable to kill transcoding job {PlaySessionId} for SharePlay device {DeviceId}.", playSessionId, grantDeviceId);
+            }
+        }
+
+        context.Response.StatusCode = StatusCodes.Status204NoContent;
+    }
+
+    private async Task HandleActiveEncodingsDeleteAsync(
+        HttpContext context,
+        string grantDeviceId,
+        ITranscodeManager transcodeManager)
+    {
+        var requestedDeviceId = context.Request.Query["deviceId"].ToString();
+        var playSessionId = context.Request.Query["playSessionId"].ToString();
+
+        // Only allow killing transcoding jobs owned by THIS grant's device.
+        if (!string.IsNullOrWhiteSpace(requestedDeviceId)
+            && !string.Equals(requestedDeviceId, grantDeviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteJsonErrorAsync(
+                context,
+                StatusCodes.Status403Forbidden,
+                BlockedHeader,
+                "ShareScopeForbidden",
+                "無法中止其他裝置的轉碼工作。").ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await transcodeManager.KillTranscodingJobs(
+                grantDeviceId,
+                string.IsNullOrWhiteSpace(playSessionId) ? null : playSessionId,
+                _ => true).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Unable to kill active encodings for SharePlay device {DeviceId}.", grantDeviceId);
+        }
+
+        context.Response.StatusCode = StatusCodes.Status204NoContent;
+    }
+
+    private static async Task<(string? PlaySessionId, bool? IsPaused)> TryExtractPlaySessionInfoAsync(HttpContext context)
+    {
+        var querySessionId = context.Request.Query["playSessionId"].ToString();
+        bool? queryPaused = bool.TryParse(context.Request.Query["isPaused"].ToString(), out var qp) ? qp : null;
+        if (!string.IsNullOrWhiteSpace(querySessionId))
+        {
+            return (querySessionId, queryPaused);
+        }
+
+        if (context.Request.ContentLength is null or <= 0 or > 65536)
+        {
+            return (null, queryPaused);
+        }
+
+        try
+        {
+            using var doc = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return (null, queryPaused);
+            }
+
+            string? sessionId = null;
+            if (TryGetPropertyIgnoreCase(root, "PlaySessionId", out var psProp) && psProp.ValueKind == JsonValueKind.String)
+            {
+                sessionId = psProp.GetString();
+            }
+
+            bool? isPaused = queryPaused;
+            if (TryGetPropertyIgnoreCase(root, "IsPaused", out var pausedProp)
+                && (pausedProp.ValueKind == JsonValueKind.True || pausedProp.ValueKind == JsonValueKind.False))
+            {
+                isPaused = pausedProp.GetBoolean();
+            }
+
+            return (sessionId, isPaused);
+        }
+        catch
+        {
+            return (null, queryPaused);
+        }
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static async Task WriteRawJsonAsync(HttpContext context, string json)
+    {
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        context.Response.ContentType = "application/json; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+        await context.Response.WriteAsync(json, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task WriteJsonErrorAsync(
+        HttpContext context,
+        int statusCode,
+        string headerName,
+        string errorCode,
+        string message)
+    {
+        context.Response.StatusCode = statusCode;
+        context.Response.Headers[headerName] = "true";
+        context.Response.ContentType = "application/json; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            error = errorCode,
+            message
+        });
+
+        await context.Response.WriteAsync(payload, context.RequestAborted).ConfigureAwait(false);
+    }
+}

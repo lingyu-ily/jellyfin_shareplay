@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <JellyfinSourceDir Condition="'$(JellyfinSourceDir)' == ''">C:\Users\admin\Desktop\jellyfin-12.4</JellyfinSourceDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageReference Include="Moq" Version="4.18.4" />
+    <PackageReference Include="xunit.v3" Version="3.2.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Jellyfin.Plugin.SharePlay\Jellyfin.Plugin.SharePlay.csproj" />
+    <ProjectReference Include="$(JellyfinSourceDir)\MediaBrowser.Common\MediaBrowser.Common.csproj" />
+    <ProjectReference Include="$(JellyfinSourceDir)\MediaBrowser.Controller\MediaBrowser.Controller.csproj" />
+    <ProjectReference Include="$(JellyfinSourceDir)\MediaBrowser.Model\MediaBrowser.Model.csproj" />
+    <ProjectReference Include="$(JellyfinSourceDir)\Jellyfin.Data\Jellyfin.Data.csproj" />
+    <ProjectReference Include="$(JellyfinSourceDir)\src\Jellyfin.Database\Jellyfin.Database.Implementations\Jellyfin.Database.Implementations.csproj" />
+  </ItemGroup>
+
+</Project>

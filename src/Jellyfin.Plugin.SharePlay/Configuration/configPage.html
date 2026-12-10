@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="utf-8" />
+    <title>SharePlay 設定與連結管理</title>
+</head>
+<body>
+    <div id="SharePlayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="SharePlayConfigForm">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">SharePlay — 限時影片分享外掛設定</h2>
+                    </div>
+
+                    <div class="verticalSection">
+                        <p class="fieldDescription">
+                            啟用後，授權使用者可在影片詳情頁一鍵建立限時分享連結，讓收到連結的人無需帳號即可直接進入 Jellyfin 原生 Item 頁面完整播放該部影片，
+                            並由後端嚴格隔離僅限存取該影片且於過期／撤銷後即時中止播放。
+                        </p>
+                    </div>
+
+                    <div class="verticalSection" style="padding: 12px 16px; border-radius: 6px; background: rgba(255,255,255,0.05); margin-bottom: 1.5em;">
+                        <div style="font-weight: 600; margin-bottom: 6px;">目前 SharePlay 狀態</div>
+                        <div id="SharePlayStatusText" class="fieldDescription">讀取中...</div>
+                        <div style="margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button id="BtnRefreshShareLinks" is="emby-button" type="button" class="raised button-alt">
+                                <span>重新整理狀態與清單</span>
+                            </button>
+                            <button id="BtnPurgeExpiredLinks" is="emby-button" type="button" class="raised button-alt">
+                                <span>清理所有已過期／已撤銷紀錄</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="EnableSharePlay" type="checkbox" is="emby-checkbox" />
+                            <span>啟用限時影片分享功能 (SharePlay)</span>
+                        </label>
+                        <div class="fieldDescription">停用後，所有既有分享連結將即時失效並停止發放觀看授權。</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="AllowNonAdminUsersToCreateLinks" type="checkbox" is="emby-checkbox" />
+                            <span>允許一般已登入使用者建立分享連結</span>
+                        </label>
+                        <div class="fieldDescription">預設關閉（僅管理員可建立）。開啟後，一般使用者僅能分享自己有權限存取的影片並受單人有效連結上限限制，且自動排除訪客帳號。</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="DefaultExpirationHours">預設有效時數（小時）</label>
+                        <input id="DefaultExpirationHours" type="number" min="0.1" step="any" is="emby-input" required />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="MaxExpirationHours">允許最長有效時數（小時）</label>
+                        <input id="MaxExpirationHours" type="number" min="1" step="any" is="emby-input" required />
+                        <div class="fieldDescription">建立或延長連結時不會超過此上限（例如 168 = 7 天）。</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="MaxActiveLinksPerUser">一般使用者同時有效連結數量上限</label>
+                        <input id="MaxActiveLinksPerUser" type="number" min="1" step="1" is="emby-input" required />
+                        <div class="fieldDescription">僅套用於非管理員使用者；管理員不受此上限限制。</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="PublicBaseUrl">公開外部網址（選填，例如 https://media.example.com）</label>
+                        <input id="PublicBaseUrl" type="text" is="emby-input" />
+                        <div class="fieldDescription">留空時會自動依目前瀏覽器請求網域與 Jellyfin BaseUrl 組合。若伺服器位於反向代理或內網穿透後方，建議填入對外網址以確保 Open Graph 圖片正確顯示。</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="EnableOpenGraphPreview" type="checkbox" is="emby-checkbox" />
+                            <span>啟用 Open Graph 連結預覽卡片</span>
+                        </label>
+                        <div class="fieldDescription">將連結貼到 LINE、Discord、Telegram 等通訊軟體時顯示影片標題、簡介與封面圖。</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="HidePreviewMetadataWhenPasswordProtected" type="checkbox" is="emby-checkbox" />
+                            <span>設有觀看密碼時隱藏 Open Graph 片名與封面圖</span>
+                        </label>
+                        <div class="fieldDescription">建議開啟，避免受密碼保護的影片在聊天軟體預覽時洩漏片名與海報。</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="AllowRemoteShareAccess" type="checkbox" is="emby-checkbox" />
+                            <span>允許遠端（非區域網路）觀看者透過分享連結播放</span>
+                        </label>
+                        <div class="fieldDescription">建議開啟，以便外部網路的朋友也能觀看分享影片。</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ShareUsername">受管隱藏分享帳號名稱</label>
+                        <input id="ShareUsername" type="text" is="emby-input" required />
+                        <div class="fieldDescription">外掛自動建立並隱藏此帳號，強制鎖定非管理員與禁止下載／刪除／編輯；所有請求皆受單一影片白名單守衛限制。</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ExcludedCreatorUsernames">禁止建立分享連結的帳號名稱（以逗號分隔）</label>
+                        <input id="ExcludedCreatorUsernames" type="text" is="emby-input" />
+                        <div class="fieldDescription">預設排除 jellyfin-guest，確保 GuestVisit 訪客帳號永遠無法建立分享連結。</div>
+                    </div>
+
+                    <div>
+                        <button is="emby-button" type="submit" class="raised button-submit block">
+                            <span>儲存設定</span>
+                        </button>
+                    </div>
+                </form>
+
+                <div class="verticalSection" style="margin-top: 2.5em;">
+                    <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+                        <h2 class="sectionTitle">分享連結管理</h2>
+                        <div style="display: flex; gap: 6px;">
+                            <button id="FilterAll" is="emby-button" type="button" class="raised button-submit"><span>全部</span></button>
+                            <button id="FilterActive" is="emby-button" type="button" class="raised button-alt"><span>僅啟用中</span></button>
+                            <button id="FilterInactive" is="emby-button" type="button" class="raised button-alt"><span>已失效</span></button>
+                        </div>
+                    </div>
+
+                    <div id="SharePlayLinksContainer" style="margin-top: 12px; overflow-x: auto;">
+                        <div class="fieldDescription">讀取分享連結中...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <script type="text/javascript">
+            (function () {
+                var pluginId = 'd8e4a7c2-5b1f-4e93-a6c4-9f2b7e1d3a85';
+                var currentFilter = 'all';
+                var cachedLinks = [];
+
+                function escapeHtml(text) {
+                    return String(text || '')
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;')
+                        .replace(/"/g, '&quot;');
+                }
+
+                function statusLabel(status) {
+                    switch (status) {
+                        case 'Active': return '<span style="color:#6ee7b7;font-weight:700;">啟用中</span>';
+                        case 'Expired': return '<span style="color:#fbbf24;">已過期</span>';
+                        case 'Revoked': return '<span style="color:#f87171;">已撤銷</span>';
+                        case 'ViewLimitReached': return '<span style="color:#f59e0b;">已達上限</span>';
+                        case 'ItemUnavailable': return '<span style="color:#9ca3af;">影片遺失</span>';
+                        default: return escapeHtml(status);
+                    }
+                }
+
+                function loadStatus(page) {
+                    var statusEl = page.querySelector('#SharePlayStatusText');
+                    if (!statusEl) return;
+
+                    ApiClient.getJSON(ApiClient.getUrl('SharePlay/Admin/Status')).then(function (status) {
+                        if (!status || !status.enabled) {
+                            statusEl.textContent = 'SharePlay 目前已停用（或伺服器尚未完成初始設定）。';
+                            return;
+                        }
+                        statusEl.textContent =
+                            '狀態：運作中 | 受管帳號：' + (status.shareUsername || '-') +
+                            ' | 啟用中連結：' + (status.activeLinks || 0) +
+                            '（總計 ' + (status.totalLinks || 0) + '）' +
+                            ' | 啟用中觀看授權：' + (status.activeGrants || 0);
+                    }).catch(function () {
+                        statusEl.textContent = '無法取得狀態，請確認已重啟 Jellyfin 載入此外掛。';
+                    });
+                }
+
+                function renderLinksTable(page) {
+                    var container = page.querySelector('#SharePlayLinksContainer');
+                    if (!container) return;
+
+                    var filtered = cachedLinks.filter(function (link) {
+                        if (currentFilter === 'active') return link.status === 'Active';
+                        if (currentFilter === 'inactive') return link.status !== 'Active';
+                        return true;
+                    });
+
+                    if (filtered.length === 0) {
+                        container.innerHTML = '<div class="fieldDescription">目前沒有符合篩選條件的分享連結。</div>';
+                        return;
+                    }
+
+                    var rowsHtml = filtered.map(function (link) {
+                        var expText = link.expiresAtUtc ? new Date(link.expiresAtUtc).toLocaleString() : '-';
+                        var viewsText = link.currentViews + ' / ' + (link.maxViews ? link.maxViews : '不限');
+                        var pwdBadge = link.hasPassword ? ' · 密碼' : '';
+                        var noteHtml = link.note ? '<div style="font-size:0.8em;opacity:0.7;">備註：' + escapeHtml(link.note) + '</div>' : '';
+                        var isRevoked = link.status === 'Revoked';
+
+                        return '<tr style="border-bottom:1px solid rgba(255,255,255,0.08);">'
+                            + '<td style="padding:10px 8px;">'
+                            + '<div style="font-weight:600;">' + escapeHtml(link.displayTitle) + '</div>'
+                            + '<div style="font-size:0.8em;opacity:0.65;">' + escapeHtml(link.code) + pwdBadge + '</div>'
+                            + noteHtml
+                            + '</td>'
+                            + '<td style="padding:10px 8px;">' + escapeHtml(link.createdByUsername || '-') + '</td>'
+                            + '<td style="padding:10px 8px;">' + statusLabel(link.status) + '</td>'
+                            + '<td style="padding:10px 8px;">' + escapeHtml(viewsText) + '</td>'
+                            + '<td style="padding:10px 8px;white-space:nowrap;">' + escapeHtml(expText) + '</td>'
+                            + '<td style="padding:10px 8px;white-space:nowrap;">'
+                            + '<button type="button" class="sp-op-btn" data-op="copy" data-url="' + escapeHtml(link.shareUrl) + '" style="margin-right:4px;padding:4px 8px;cursor:pointer;">複製</button>'
+                            + (!isRevoked ? '<button type="button" class="sp-op-btn" data-op="extend" data-id="' + escapeHtml(link.id) + '" style="margin-right:4px;padding:4px 8px;cursor:pointer;">+24h</button>' : '')
+                            + (link.status === 'Active' ? '<button type="button" class="sp-op-btn" data-op="revoke" data-id="' + escapeHtml(link.id) + '" style="margin-right:4px;padding:4px 8px;cursor:pointer;">撤銷</button>' : '')
+                            + '<button type="button" class="sp-op-btn" data-op="delete" data-id="' + escapeHtml(link.id) + '" style="padding:4px 8px;cursor:pointer;">刪除</button>'
+                            + '</td>'
+                            + '</tr>';
+                    }).join('');
+
+                    container.innerHTML =
+                        '<table style="width:100%;border-collapse:collapse;font-size:0.9em;">'
+                        + '<thead><tr style="text-align:left;border-bottom:1px solid rgba(255,255,255,0.2);">'
+                        + '<th style="padding:8px;">影片 / 代碼</th>'
+                        + '<th style="padding:8px;">建立者</th>'
+                        + '<th style="padding:8px;">狀態</th>'
+                        + '<th style="padding:8px;">觀看次數</th>'
+                        + '<th style="padding:8px;">到期時間</th>'
+                        + '<th style="padding:8px;">操作</th>'
+                        + '</tr></thead>'
+                        + '<tbody>' + rowsHtml + '</tbody>'
+                        + '</table>';
+
+                    container.querySelectorAll('.sp-op-btn').forEach(function (btn) {
+                        btn.addEventListener('click', function () {
+                            var op = btn.getAttribute('data-op');
+                            var id = btn.getAttribute('data-id');
+                            if (op === 'copy') {
+                                var url = btn.getAttribute('data-url');
+                                if (navigator.clipboard && navigator.clipboard.writeText) {
+                                    navigator.clipboard.writeText(url);
+                                }
+                                Dashboard.alert('已複製分享連結：' + url);
+                            } else if (op === 'extend') {
+                                ApiClient.ajax({
+                                    type: 'POST',
+                                    url: ApiClient.getUrl('SharePlay/Admin/Links/' + id + '/Extend'),
+                                    data: JSON.stringify({ addHours: 24 }),
+                                    contentType: 'application/json'
+                                }).then(function () {
+                                    loadLinks(page);
+                                    loadStatus(page);
+                                });
+                            } else if (op === 'revoke') {
+                                ApiClient.ajax({
+                                    type: 'POST',
+                                    url: ApiClient.getUrl('SharePlay/Links/' + id + '/Revoke')
+                                }).then(function () {
+                                    loadLinks(page);
+                                    loadStatus(page);
+                                });
+                            } else if (op === 'delete') {
+                                ApiClient.ajax({
+                                    type: 'DELETE',
+                                    url: ApiClient.getUrl('SharePlay/Admin/Links/' + id)
+                                }).then(function () {
+                                    loadLinks(page);
+                                    loadStatus(page);
+                                });
+                            }
+                        });
+                    });
+                }
+
+                function loadLinks(page) {
+                    ApiClient.getJSON(ApiClient.getUrl('SharePlay/Admin/Links')).then(function (links) {
+                        cachedLinks = Array.isArray(links) ? links : [];
+                        renderLinksTable(page);
+                    }).catch(function () {
+                        var container = page.querySelector('#SharePlayLinksContainer');
+                        if (container) {
+                            container.innerHTML = '<div class="fieldDescription">無法載入分享連結清單。</div>';
+                        }
+                    });
+                }
+
+                function setFilter(page, filter) {
+                    currentFilter = filter;
+                    ['FilterAll', 'FilterActive', 'FilterInactive'].forEach(function (id) {
+                        var el = page.querySelector('#' + id);
+                        if (!el) return;
+                        var active = (id === 'FilterAll' && filter === 'all')
+                            || (id === 'FilterActive' && filter === 'active')
+                            || (id === 'FilterInactive' && filter === 'inactive');
+                        el.classList.toggle('button-submit', active);
+                        el.classList.toggle('button-alt', !active);
+                    });
+                    renderLinksTable(page);
+                }
+
+                var pageEl = document.querySelector('#SharePlayConfigPage');
+
+                pageEl.addEventListener('pageshow', function () {
+                    var page = this;
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        page.querySelector('#EnableSharePlay').checked = config.EnableSharePlay !== false;
+                        page.querySelector('#AllowNonAdminUsersToCreateLinks').checked = !!config.AllowNonAdminUsersToCreateLinks;
+                        page.querySelector('#DefaultExpirationHours').value = config.DefaultExpirationHours || 24;
+                        page.querySelector('#MaxExpirationHours').value = config.MaxExpirationHours || 168;
+                        page.querySelector('#MaxActiveLinksPerUser').value = config.MaxActiveLinksPerUser || 50;
+                        page.querySelector('#PublicBaseUrl').value = config.PublicBaseUrl || '';
+                        page.querySelector('#EnableOpenGraphPreview').checked = config.EnableOpenGraphPreview !== false;
+                        page.querySelector('#HidePreviewMetadataWhenPasswordProtected').checked = config.HidePreviewMetadataWhenPasswordProtected !== false;
+                        page.querySelector('#AllowRemoteShareAccess').checked = config.AllowRemoteShareAccess !== false;
+                        page.querySelector('#ShareUsername').value = config.ShareUsername || 'jellyfin-shareplay';
+                        page.querySelector('#ExcludedCreatorUsernames').value = config.ExcludedCreatorUsernames || 'jellyfin-guest';
+                        Dashboard.hideLoadingMsg();
+                        loadStatus(page);
+                        loadLinks(page);
+                    });
+                });
+
+                pageEl.querySelector('#FilterAll').addEventListener('click', function () { setFilter(pageEl, 'all'); });
+                pageEl.querySelector('#FilterActive').addEventListener('click', function () { setFilter(pageEl, 'active'); });
+                pageEl.querySelector('#FilterInactive').addEventListener('click', function () { setFilter(pageEl, 'inactive'); });
+
+                pageEl.querySelector('#BtnRefreshShareLinks').addEventListener('click', function () {
+                    loadStatus(pageEl);
+                    loadLinks(pageEl);
+                });
+
+                pageEl.querySelector('#BtnPurgeExpiredLinks').addEventListener('click', function () {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('SharePlay/Admin/PurgeExpired')
+                    }).then(function () {
+                        Dashboard.hideLoadingMsg();
+                        loadStatus(pageEl);
+                        loadLinks(pageEl);
+                    }).catch(function () {
+                        Dashboard.hideLoadingMsg();
+                    });
+                });
+
+                pageEl.querySelector('#SharePlayConfigForm').addEventListener('submit', function (e) {
+                    e.preventDefault();
+                    Dashboard.showLoadingMsg();
+
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        config.EnableSharePlay = pageEl.querySelector('#EnableSharePlay').checked;
+                        config.AllowNonAdminUsersToCreateLinks = pageEl.querySelector('#AllowNonAdminUsersToCreateLinks').checked;
+                        config.DefaultExpirationHours = parseFloat(pageEl.querySelector('#DefaultExpirationHours').value) || 24;
+                        config.MaxExpirationHours = parseFloat(pageEl.querySelector('#MaxExpirationHours').value) || 168;
+                        config.MaxActiveLinksPerUser = parseInt(pageEl.querySelector('#MaxActiveLinksPerUser').value, 10) || 50;
+                        config.PublicBaseUrl = (pageEl.querySelector('#PublicBaseUrl').value || '').trim();
+                        config.EnableOpenGraphPreview = pageEl.querySelector('#EnableOpenGraphPreview').checked;
+                        config.HidePreviewMetadataWhenPasswordProtected = pageEl.querySelector('#HidePreviewMetadataWhenPasswordProtected').checked;
+                        config.AllowRemoteShareAccess = pageEl.querySelector('#AllowRemoteShareAccess').checked;
+                        config.ShareUsername = (pageEl.querySelector('#ShareUsername').value || '').trim() || 'jellyfin-shareplay';
+                        config.ExcludedCreatorUsernames = (pageEl.querySelector('#ExcludedCreatorUsernames').value || '').trim();
+
+                        ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                            Dashboard.processPluginConfigurationUpdateResult(result);
+                            loadStatus(pageEl);
+                        });
+                    });
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

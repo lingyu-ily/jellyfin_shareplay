@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{{PAGE_TITLE}}</title>
+{{OG_META_TAGS}}
+    <style>
+        :root {
+            --sp-bg: #0f1117;
+            --sp-card: rgba(24, 27, 36, 0.94);
+            --sp-border: rgba(255, 255, 255, 0.12);
+            --sp-accent: #00a4dc;
+            --sp-accent-hover: #00b8f5;
+            --sp-text: #f3f4f6;
+            --sp-muted: rgba(243, 244, 246, 0.72);
+            --sp-danger: #f87171;
+        }
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            background:
+                radial-gradient(circle at top right, rgba(0, 164, 220, 0.18), transparent 45%),
+                radial-gradient(circle at bottom left, rgba(170, 92, 195, 0.14), transparent 45%),
+                var(--sp-bg);
+            color: var(--sp-text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", "PingFang TC", sans-serif;
+        }
+        .sp-card {
+            width: 100%;
+            max-width: 440px;
+            padding: 32px 28px;
+            border-radius: 16px;
+            background: var(--sp-card);
+            border: 1px solid var(--sp-border);
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+            text-align: center;
+        }
+        .sp-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            background: rgba(0, 164, 220, 0.16);
+            border: 1px solid rgba(0, 164, 220, 0.35);
+            color: #7dd3fc;
+            font-size: 0.8rem;
+            font-weight: 600;
+            margin-bottom: 18px;
+        }
+        .sp-title {
+            margin: 0 0 10px 0;
+            font-size: 1.35rem;
+            font-weight: 700;
+            line-height: 1.35;
+            word-break: break-word;
+        }
+        .sp-message {
+            margin: 0 0 22px 0;
+            font-size: 0.94rem;
+            line-height: 1.6;
+            color: var(--sp-muted);
+        }
+        .sp-spinner {
+            width: 38px;
+            height: 38px;
+            margin: 8px auto 16px auto;
+            border-radius: 50%;
+            border: 3px solid rgba(255, 255, 255, 0.14);
+            border-top-color: var(--sp-accent);
+            animation: sp-spin 0.85s linear infinite;
+        }
+        @keyframes sp-spin {
+            to { transform: rotate(360deg); }
+        }
+        .sp-form {
+            text-align: left;
+        }
+        .sp-input {
+            width: 100%;
+            padding: 12px 14px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--sp-text);
+            font-size: 1rem;
+            outline: none;
+            transition: border-color 0.18s ease, box-shadow 0.18s ease;
+        }
+        .sp-input:focus {
+            border-color: var(--sp-accent);
+            box-shadow: 0 0 0 3px rgba(0, 164, 220, 0.22);
+        }
+        .sp-btn {
+            width: 100%;
+            margin-top: 14px;
+            padding: 12px 18px;
+            border: none;
+            border-radius: 10px;
+            background: var(--sp-accent);
+            color: #ffffff;
+            font-size: 0.98rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.18s ease, opacity 0.18s ease;
+        }
+        .sp-btn:hover:not(:disabled) {
+            background: var(--sp-accent-hover);
+        }
+        .sp-btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        .sp-error {
+            margin-top: 12px;
+            font-size: 0.88rem;
+            color: var(--sp-danger);
+            min-height: 1.2em;
+            text-align: center;
+        }
+        .sp-expiry {
+            margin-top: 18px;
+            font-size: 0.8rem;
+            color: rgba(255, 255, 255, 0.48);
+        }
+        .sp-hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+    <main class="sp-card" role="main">
+        <div class="sp-badge">Jellyfin SharePlay · 限時分享</div>
+        <h1 id="spHeading" class="sp-title">{{HEADING}}</h1>
+        <p id="spMessage" class="sp-message">{{MESSAGE}}</p>
+
+        <div id="spSpinner" class="sp-spinner sp-hidden" aria-hidden="true"></div>
+
+        <form id="spPasswordForm" class="sp-form sp-hidden" autocomplete="off">
+            <input
+                id="spPasswordInput"
+                class="sp-input"
+                type="password"
+                placeholder="請輸入觀看密碼"
+                required
+                autofocus />
+            <button id="spSubmitBtn" class="sp-btn" type="submit">驗證密碼並觀看</button>
+        </form>
+
+        <div id="spError" class="sp-error" role="alert"></div>
+        <div id="spExpiry" class="sp-expiry sp-hidden"></div>
+    </main>
+
+    <script>
+        (function () {
+            var entry = {{BOOTSTRAP_JSON}};
+            var spinnerEl = document.getElementById('spSpinner');
+            var formEl = document.getElementById('spPasswordForm');
+            var inputEl = document.getElementById('spPasswordInput');
+            var submitBtn = document.getElementById('spSubmitBtn');
+            var errorEl = document.getElementById('spError');
+            var messageEl = document.getElementById('spMessage');
+            var expiryEl = document.getElementById('spExpiry');
+
+            function normalizeId(v) {
+                return (v || '').toLowerCase().replace(/-/g, '');
+            }
+
+            if (entry.expiresAtUtc) {
+                try {
+                    var dt = new Date(entry.expiresAtUtc);
+                    if (!isNaN(dt.getTime())) {
+                        expiryEl.textContent = '有效期限至：' + dt.toLocaleString();
+                        expiryEl.classList.remove('sp-hidden');
+                    }
+                } catch (_) {
+                    // Ignore date formatting error
+                }
+            }
+
+            function applyScopedCredentialsAndRedirect(data) {
+                var rawExisting = null;
+                try {
+                    rawExisting = window.localStorage.getItem('jellyfin_credentials');
+                } catch (_) {
+                    rawExisting = null;
+                }
+
+                var parsedExisting = null;
+                if (rawExisting) {
+                    try {
+                        parsedExisting = JSON.parse(rawExisting);
+                    } catch (_) {
+                        parsedExisting = null;
+                    }
+                }
+
+                // Back up any real user's previous credentials once so testing one's own link is reversible.
+                try {
+                    if (rawExisting && !window.sessionStorage.getItem('jf_shareplay_prev_creds')) {
+                        var serversList = (parsedExisting && Array.isArray(parsedExisting.Servers)) ? parsedExisting.Servers : [];
+                        var hasNonShareCred = serversList.some(function (s) {
+                            return s && s.UserId && normalizeId(s.UserId) !== normalizeId(data.shareUserId);
+                        });
+                        if (hasNonShareCred) {
+                            window.sessionStorage.setItem('jf_shareplay_prev_creds', rawExisting);
+                        }
+                    }
+                } catch (_) {
+                    // Ignore sessionStorage restrictions
+                }
+
+                var servers = (parsedExisting && Array.isArray(parsedExisting.Servers)) ? parsedExisting.Servers : [];
+                var targetServerId = normalizeId(data.serverId);
+                var address = window.location.origin + (data.baseUrl || '');
+
+                var nextServer = {
+                    Id: data.serverId,
+                    ManualAddress: address,
+                    LocalAddress: address,
+                    UserId: data.shareUserId,
+                    AccessToken: data.accessToken,
+                    DateLastAccessed: Date.now(),
+                    LastConnectionMode: 2
+                };
+
+                var updated = [];
+                var replaced = false;
+                for (var i = 0; i < servers.length; i++) {
+                    var s = servers[i];
+                    if (s && targetServerId && s.Id && normalizeId(s.Id) === targetServerId) {
+                        updated.push(Object.assign({}, s, nextServer));
+                        replaced = true;
+                    } else if (s) {
+                        updated.push(s);
+                    }
+                }
+                if (!replaced) {
+                    updated.unshift(nextServer);
+                }
+
+                window.localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: updated }));
+                try {
+                    window.sessionStorage.removeItem('jf_guest_explicit_login');
+                    window.sessionStorage.setItem('jf_shareplay_active', JSON.stringify({
+                        shareCode: data.shareCode || entry.code,
+                        itemId: data.itemId,
+                        itemName: data.itemName || entry.displayTitle || '',
+                        expiresAtUtc: data.expiresAtUtc,
+                        serverId: data.serverId,
+                        shareUserId: data.shareUserId
+                    }));
+                } catch (_) {
+                    // Ignore storage restrictions
+                }
+
+                window.location.replace(data.detailsUrl);
+            }
+
+            function redeem(password) {
+                errorEl.textContent = '';
+                spinnerEl.classList.remove('sp-hidden');
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                }
+
+                fetch(entry.redeemUrl, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ password: password || null })
+                })
+                    .then(function (res) {
+                        return res.json().catch(function () { return {}; }).then(function (body) {
+                            return { ok: res.ok, status: res.status, body: body };
+                        });
+                    })
+                    .then(function (result) {
+                        if (result.ok && result.body && result.body.accessToken && result.body.detailsUrl) {
+                            applyScopedCredentialsAndRedirect(result.body);
+                            return;
+                        }
+
+                        spinnerEl.classList.add('sp-hidden');
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                        }
+
+                        if (result.status === 401 && result.body && (result.body.code === 'PasswordRequired' || result.body.code === 'InvalidPassword')) {
+                            formEl.classList.remove('sp-hidden');
+                            errorEl.textContent = result.body.message || '密碼錯誤，請重新輸入。';
+                            if (inputEl) {
+                                inputEl.focus();
+                                inputEl.select();
+                            }
+                            return;
+                        }
+
+                        formEl.classList.add('sp-hidden');
+                        messageEl.textContent = (result.body && result.body.message) || '無法進入分享影片，請確認連結是否有效。';
+                    })
+                    .catch(function () {
+                        spinnerEl.classList.add('sp-hidden');
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                        }
+                        errorEl.textContent = '連線失敗，請檢查網路後重試。';
+                    });
+            }
+
+            if (entry.state === 'ready') {
+                redeem(null);
+            } else if (entry.state === 'password_required') {
+                formEl.classList.remove('sp-hidden');
+                formEl.addEventListener('submit', function (e) {
+                    e.preventDefault();
+                    redeem(inputEl ? inputEl.value : '');
+                });
+            }
+        })();
+    </script>
+</body>
+</html>

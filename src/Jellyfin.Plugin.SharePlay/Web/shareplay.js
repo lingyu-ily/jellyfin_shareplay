@@ -1,0 +1,1060 @@
+(function () {
+    'use strict';
+
+    var cfg = window.__JELLYFIN_SHAREPLAY_CONFIG__;
+    if (!cfg || !cfg.enabled) {
+        return;
+    }
+
+    var ACTIVE_SESSION_KEY = 'jf_shareplay_active';
+    var PREV_CREDS_KEY = 'jf_shareplay_prev_creds';
+    var DETAIL_BTN_ID = 'jf-shareplay-detail-btn';
+    var MODAL_ID = 'jf-shareplay-modal-overlay';
+    var VIEWER_BANNER_ID = 'jf-shareplay-viewer-banner';
+    var EXPIRED_OVERLAY_ID = 'jf-shareplay-expired-overlay';
+    var EXPIRED_HEADER = 'x-jellyfin-shareplay-expired';
+
+    var nativeFetch = window.fetch ? window.fetch.bind(window) : null;
+    var capabilitiesCache = { key: null, data: null, inFlight: false };
+    var itemInfoCache = {};
+    var activeViewerSession = null;
+    var viewerStatusCheckedForToken = null;
+    var countdownIntervalId = null;
+    var syncScheduled = false;
+    var expiredHandled = false;
+
+    function normalizeId(value) {
+        return (value || '').toLowerCase().replace(/-/g, '');
+    }
+
+    function readCredentials() {
+        try {
+            var raw = window.localStorage.getItem('jellyfin_credentials');
+            return raw ? JSON.parse(raw) : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function getCurrentServerEntry() {
+        var creds = readCredentials();
+        if (!creds || !Array.isArray(creds.Servers) || creds.Servers.length === 0) {
+            return null;
+        }
+        var targetServerId = normalizeId(cfg.serverId);
+        var currentOrigin = (window.location && window.location.origin ? window.location.origin : '').toLowerCase();
+        var fallbackByOrigin = null;
+        var fallbackFirst = null;
+
+        for (var i = 0; i < creds.Servers.length; i++) {
+            var s = creds.Servers[i];
+            if (!s) {
+                continue;
+            }
+            if (!fallbackFirst) {
+                fallbackFirst = s;
+            }
+            if (targetServerId && s.Id && normalizeId(s.Id) === targetServerId) {
+                return s;
+            }
+            if (!fallbackByOrigin && currentOrigin) {
+                var manual = (s.ManualAddress || '').toLowerCase();
+                var local = (s.LocalAddress || '').toLowerCase();
+                if ((manual && manual.indexOf(currentOrigin) === 0)
+                    || (local && local.indexOf(currentOrigin) === 0)) {
+                    fallbackByOrigin = s;
+                }
+            }
+        }
+        return fallbackByOrigin || fallbackFirst;
+    }
+
+    function isShareViewerAccount(entry) {
+        if (!entry || !entry.AccessToken || !entry.UserId) {
+            return false;
+        }
+        if (cfg.shareUserId && normalizeId(entry.UserId) === normalizeId(cfg.shareUserId)) {
+            return true;
+        }
+        var stored = readStoredViewerSession();
+        return !!(stored && stored.shareUserId && normalizeId(entry.UserId) === normalizeId(stored.shareUserId));
+    }
+
+    function readStoredViewerSession() {
+        try {
+            var raw = window.sessionStorage.getItem(ACTIVE_SESSION_KEY);
+            return raw ? JSON.parse(raw) : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function saveStoredViewerSession(session) {
+        try {
+            window.sessionStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
+        } catch (_) {
+            // Ignore storage errors
+        }
+    }
+
+    function buildApiUrl(path) {
+        return (cfg.baseUrl || '') + path;
+    }
+
+    function buildAuthHeaders(token) {
+        var headers = { 'Accept': 'application/json' };
+        if (token) {
+            headers['Authorization'] = 'MediaBrowser Token="' + token + '"';
+        }
+        return headers;
+    }
+
+    function parseDetailsItemIdFromHash(hashValue) {
+        var hash = hashValue || window.location.hash || '';
+        var lower = hash.toLowerCase();
+        if (lower.indexOf('details') === -1 && lower.indexOf('itemdetails') === -1) {
+            return null;
+        }
+        var qIndex = hash.indexOf('?');
+        if (qIndex < 0) {
+            return null;
+        }
+        var queryPart = hash.slice(qIndex + 1);
+        var params = new URLSearchParams(queryPart);
+        var id = params.get('id') || params.get('Id');
+        return id ? id.trim() : null;
+    }
+
+    function isVideoPlayerRoute(hashValue) {
+        var hash = (hashValue || window.location.hash || '').toLowerCase();
+        return hash.indexOf('/video') !== -1 || hash.indexOf('#!video') !== -1;
+    }
+
+    function copyTextToClipboard(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return navigator.clipboard.writeText(text).catch(function () {
+                return fallbackCopy(text);
+            });
+        }
+        return Promise.resolve(fallbackCopy(text));
+    }
+
+    function fallbackCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            document.execCommand('copy');
+        } catch (_) {
+            // Ignore
+        }
+        document.body.removeChild(ta);
+    }
+
+    function formatRemaining(expiresAtUtc) {
+        var diffMs = new Date(expiresAtUtc).getTime() - Date.now();
+        if (isNaN(diffMs) || diffMs <= 0) {
+            return '已到期';
+        }
+        var totalSec = Math.floor(diffMs / 1000);
+        var days = Math.floor(totalSec / 86400);
+        var hours = Math.floor((totalSec % 86400) / 3600);
+        var mins = Math.floor((totalSec % 3600) / 60);
+        var secs = totalSec % 60;
+        var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+        if (days > 0) {
+            return days + ' 天 ' + pad(hours) + ':' + pad(mins) + ':' + pad(secs);
+        }
+        return pad(hours) + ':' + pad(mins) + ':' + pad(secs);
+    }
+
+    // =========================================================================
+    // Viewer Mode (Scoped SharePlay Session)
+    // =========================================================================
+
+    function stopAllActiveMedia() {
+        try {
+            var mediaEls = document.querySelectorAll('video, audio');
+            for (var i = 0; i < mediaEls.length; i++) {
+                try {
+                    mediaEls[i].pause();
+                    mediaEls[i].removeAttribute('src');
+                    if (typeof mediaEls[i].load === 'function') {
+                        mediaEls[i].load();
+                    }
+                } catch (_) {
+                    // Ignore
+                }
+            }
+        } catch (_) {
+            // Ignore
+        }
+    }
+
+    function clearSharePlayCredentials(restorePrevious) {
+        var restored = false;
+        try {
+            var prev = window.sessionStorage.getItem(PREV_CREDS_KEY);
+            window.sessionStorage.removeItem(ACTIVE_SESSION_KEY);
+            window.sessionStorage.removeItem(PREV_CREDS_KEY);
+
+            if (restorePrevious && prev) {
+                window.localStorage.setItem('jellyfin_credentials', prev);
+                restored = true;
+            } else {
+                var creds = readCredentials();
+                if (creds && Array.isArray(creds.Servers)) {
+                    var shareUid = normalizeId(cfg.shareUserId || (activeViewerSession && activeViewerSession.shareUserId));
+                    var filtered = creds.Servers.filter(function (s) {
+                        return !(s && s.UserId && normalizeId(s.UserId) === shareUid);
+                    });
+                    if (filtered.length > 0) {
+                        window.localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: filtered }));
+                    } else {
+                        window.localStorage.removeItem('jellyfin_credentials');
+                    }
+                }
+            }
+        } catch (_) {
+            // Ignore
+        }
+        return restored;
+    }
+
+    function exitShareViewerMode() {
+        stopAllActiveMedia();
+        if (countdownIntervalId) {
+            clearInterval(countdownIntervalId);
+            countdownIntervalId = null;
+        }
+        clearSharePlayCredentials(true);
+        activeViewerSession = null;
+        document.documentElement.classList.remove('jf-shareplay-mode', 'jf-shareplay-in-player');
+        var banner = document.getElementById(VIEWER_BANNER_ID);
+        if (banner && banner.parentNode) {
+            banner.parentNode.removeChild(banner);
+        }
+        window.location.assign(buildApiUrl('/web/index.html'));
+    }
+
+    function showExpiredOverlay(reasonText) {
+        if (expiredHandled) {
+            return;
+        }
+        expiredHandled = true;
+        stopAllActiveMedia();
+        if (countdownIntervalId) {
+            clearInterval(countdownIntervalId);
+            countdownIntervalId = null;
+        }
+
+        var hasPrev = false;
+        try {
+            hasPrev = !!window.sessionStorage.getItem(PREV_CREDS_KEY);
+        } catch (_) {
+            hasPrev = false;
+        }
+        clearSharePlayCredentials(false);
+
+        if (document.getElementById(EXPIRED_OVERLAY_ID)) {
+            return;
+        }
+
+        var overlay = document.createElement('div');
+        overlay.id = EXPIRED_OVERLAY_ID;
+        overlay.className = 'jf-sp-modal-overlay';
+        overlay.setAttribute('role', 'alertdialog');
+        overlay.setAttribute('aria-modal', 'true');
+
+        var card = document.createElement('div');
+        card.className = 'jf-sp-modal-card';
+        card.style.maxWidth = '420px';
+        card.style.textAlign = 'center';
+
+        var title = document.createElement('h2');
+        title.className = 'jf-sp-modal-title';
+        title.textContent = '分享連結已失效';
+
+        var msg = document.createElement('p');
+        msg.className = 'jf-sp-modal-subtitle';
+        msg.style.margin = '12px 0 22px 0';
+        msg.style.fontSize = '0.95rem';
+        msg.textContent = reasonText || '此限時分享連結已過期或已被分享者撤銷，無法繼續觀看。';
+
+        var actions = document.createElement('div');
+        actions.className = 'jf-sp-actions';
+        actions.style.justifyContent = 'center';
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'jf-sp-btn jf-sp-btn-primary';
+        btn.textContent = hasPrev ? '返回我的 Jellyfin 帳號' : '關閉頁面';
+        btn.addEventListener('click', function () {
+            window.location.assign(buildApiUrl('/web/index.html'));
+        });
+
+        actions.appendChild(btn);
+        card.appendChild(title);
+        card.appendChild(msg);
+        card.appendChild(actions);
+        overlay.appendChild(card);
+        (document.body || document.documentElement).appendChild(overlay);
+    }
+
+    function enforceViewerRouteGuard() {
+        if (!activeViewerSession || !activeViewerSession.itemId || expiredHandled) {
+            return;
+        }
+
+        var inPlayer = isVideoPlayerRoute();
+        if (inPlayer) {
+            document.documentElement.classList.add('jf-shareplay-in-player');
+            return;
+        }
+        document.documentElement.classList.remove('jf-shareplay-in-player');
+
+        var currentItemId = parseDetailsItemIdFromHash();
+        if (currentItemId && normalizeId(currentItemId) === normalizeId(activeViewerSession.itemId)) {
+            return;
+        }
+
+        var serverId = activeViewerSession.serverId || cfg.serverId || '';
+        var targetHash = '#/details?id=' + encodeURIComponent(activeViewerSession.itemId)
+            + (serverId ? '&serverId=' + encodeURIComponent(serverId) : '');
+        if (window.location.hash !== targetHash) {
+            window.location.hash = targetHash;
+        }
+    }
+
+    function ensureViewerBanner() {
+        if (!activeViewerSession || expiredHandled) {
+            return;
+        }
+        var banner = document.getElementById(VIEWER_BANNER_ID);
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.id = VIEWER_BANNER_ID;
+
+            var dot = document.createElement('span');
+            dot.className = 'jf-sp-dot';
+
+            var text = document.createElement('span');
+            text.className = 'jf-sp-banner-text';
+
+            var exitBtn = document.createElement('button');
+            exitBtn.type = 'button';
+            exitBtn.className = 'jf-sp-exit-btn';
+            exitBtn.textContent = '退出分享';
+            exitBtn.addEventListener('click', exitShareViewerMode);
+
+            banner.appendChild(dot);
+            banner.appendChild(text);
+            banner.appendChild(exitBtn);
+            (document.body || document.documentElement).appendChild(banner);
+        }
+
+        var textEl = banner.querySelector('.jf-sp-banner-text');
+        if (textEl && activeViewerSession.expiresAtUtc) {
+            var remaining = formatRemaining(activeViewerSession.expiresAtUtc);
+            textEl.textContent = '限時分享 · 剩餘 ' + remaining;
+            if (remaining === '已到期') {
+                showExpiredOverlay('此限時分享連結已到達有效期限，播放已自動停止。');
+            }
+        }
+
+        if (!countdownIntervalId) {
+            countdownIntervalId = window.setInterval(function () {
+                ensureViewerBanner();
+            }, 1000);
+        }
+    }
+
+    function activateViewerMode(entry) {
+        document.documentElement.classList.add('jf-shareplay-mode');
+        removeDetailShareButton();
+
+        if (!activeViewerSession) {
+            var stored = readStoredViewerSession();
+            if (stored && stored.itemId) {
+                activeViewerSession = stored;
+            }
+        }
+
+        if (activeViewerSession) {
+            enforceViewerRouteGuard();
+            ensureViewerBanner();
+        }
+
+        if (viewerStatusCheckedForToken === entry.AccessToken || !nativeFetch) {
+            return;
+        }
+
+        viewerStatusCheckedForToken = entry.AccessToken;
+        nativeFetch(buildApiUrl('/SharePlay/Public/SessionStatus'), {
+            cache: 'no-store',
+            headers: buildAuthHeaders(entry.AccessToken)
+        })
+            .then(function (res) { return res.ok ? res.json() : { active: false }; })
+            .then(function (status) {
+                if (!status || !status.active) {
+                    showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
+                    return;
+                }
+                activeViewerSession = {
+                    shareCode: status.shareCode,
+                    itemId: status.itemId,
+                    itemName: status.itemName,
+                    expiresAtUtc: status.expiresAtUtc,
+                    serverId: status.serverId || cfg.serverId,
+                    shareUserId: status.shareUserId || cfg.shareUserId
+                };
+                saveStoredViewerSession(activeViewerSession);
+                enforceViewerRouteGuard();
+                ensureViewerBanner();
+            })
+            .catch(function () {
+                // Keep existing stored state if transient network hiccup occurs
+            });
+    }
+
+    function installExpirationNetworkHooks() {
+        if (window.fetch && !window.fetch.__jfSharePlayWrapped) {
+            var origFetch = window.fetch;
+            var wrappedFetch = function () {
+                return origFetch.apply(this, arguments).then(function (response) {
+                    try {
+                        if (response && response.status === 401
+                            && response.headers
+                            && response.headers.get(EXPIRED_HEADER) === 'true') {
+                            showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
+                        }
+                    } catch (_) {
+                        // Ignore
+                    }
+                    return response;
+                });
+            };
+            wrappedFetch.__jfSharePlayWrapped = true;
+            window.fetch = wrappedFetch;
+        }
+
+        if (window.XMLHttpRequest && !window.XMLHttpRequest.prototype.__jfSharePlayWrapped) {
+            var origSend = window.XMLHttpRequest.prototype.send;
+            window.XMLHttpRequest.prototype.send = function () {
+                this.addEventListener('load', function () {
+                    try {
+                        if (this.status === 401 && this.getResponseHeader(EXPIRED_HEADER) === 'true') {
+                            showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
+                        }
+                    } catch (_) {
+                        // Ignore
+                    }
+                });
+                return origSend.apply(this, arguments);
+            };
+            window.XMLHttpRequest.prototype.__jfSharePlayWrapped = true;
+        }
+    }
+
+    // =========================================================================
+    // Creator Mode (Authorized Logged-in Users)
+    // =========================================================================
+
+    function createShareSvgIcon() {
+        var ns = 'http://www.w3.org/2000/svg';
+        var svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        var path = document.createElementNS(ns, 'path');
+        path.setAttribute('fill', 'currentColor');
+        path.setAttribute('d', 'M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z');
+        svg.appendChild(path);
+        return svg;
+    }
+
+    function removeDetailShareButton() {
+        var existing = document.getElementById(DETAIL_BTN_ID);
+        if (existing && existing.parentNode) {
+            existing.parentNode.removeChild(existing);
+        }
+    }
+
+    function isVisibleElement(el) {
+        if (!el || el.nodeType !== 1 || el.hidden) {
+            return false;
+        }
+        if (el.classList && el.classList.contains('hide')) {
+            return false;
+        }
+        if (typeof window.getComputedStyle === 'function') {
+            var style = window.getComputedStyle(el);
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function findVisibleDetailButtonsContainer() {
+        var candidates = document.querySelectorAll('.mainDetailButtons, .detailButtons');
+        for (var i = 0; i < candidates.length; i++) {
+            var el = candidates[i];
+            var page = el.closest ? el.closest('.page, [data-role="page"]') : null;
+            if (page && !isVisibleElement(page)) {
+                continue;
+            }
+            if (isVisibleElement(el)) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    function ensureCapabilities(entry, callback) {
+        var key = normalizeId(entry.UserId) + ':' + entry.AccessToken;
+        if (capabilitiesCache.key === key && capabilitiesCache.data) {
+            callback(capabilitiesCache.data);
+            return;
+        }
+        if (capabilitiesCache.inFlight || !nativeFetch) {
+            return;
+        }
+        capabilitiesCache.inFlight = true;
+        nativeFetch(buildApiUrl('/SharePlay/Capabilities'), {
+            cache: 'no-store',
+            headers: buildAuthHeaders(entry.AccessToken)
+        })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (data) {
+                capabilitiesCache.key = key;
+                capabilitiesCache.data = data || { enabled: false, canCreate: false };
+                capabilitiesCache.inFlight = false;
+                callback(capabilitiesCache.data);
+            })
+            .catch(function () {
+                capabilitiesCache.inFlight = false;
+            });
+    }
+
+    function fetchItemShareInfo(itemId, entry, forceRefresh, callback) {
+        var cacheKey = normalizeId(entry.UserId) + ':' + normalizeId(itemId);
+        var cached = itemInfoCache[cacheKey];
+        if (!forceRefresh && cached && (Date.now() - cached.at) < 15000) {
+            callback(cached.data);
+            return;
+        }
+        if (!nativeFetch) {
+            return;
+        }
+        nativeFetch(buildApiUrl('/SharePlay/Items/' + encodeURIComponent(itemId) + '/Links'), {
+            cache: 'no-store',
+            headers: buildAuthHeaders(entry.AccessToken)
+        })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (data) {
+                if (data) {
+                    itemInfoCache[cacheKey] = { at: Date.now(), data: data };
+                    callback(data);
+                }
+            })
+            .catch(function () {
+                // Ignore
+            });
+    }
+
+    function mountDetailShareButton(itemId, itemInfo, entry, caps) {
+        var container = findVisibleDetailButtonsContainer();
+        if (!container) {
+            return;
+        }
+        var btn = document.getElementById(DETAIL_BTN_ID);
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.id = DETAIL_BTN_ID;
+            btn.type = 'button';
+            btn.className = 'button-flat detailButton emby-button jf-shareplay-detail-btn';
+            btn.title = '建立限時分享連結';
+            btn.setAttribute('aria-label', '建立限時分享連結');
+            btn.appendChild(createShareSvgIcon());
+            var label = document.createElement('span');
+            label.textContent = '分享';
+            btn.appendChild(label);
+        }
+
+        btn.setAttribute('data-item-id', itemId);
+        btn.onclick = function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            openShareModal(itemId, itemInfo, entry, caps);
+        };
+
+        if (btn.parentNode !== container) {
+            container.appendChild(btn);
+        }
+    }
+
+    function closeShareModal() {
+        var existing = document.getElementById(MODAL_ID);
+        if (existing && existing.parentNode) {
+            existing.parentNode.removeChild(existing);
+        }
+    }
+
+    function openShareModal(itemId, initialItemInfo, entry, caps) {
+        closeShareModal();
+
+        var maxHours = Math.max(1, Number(caps.maxExpirationHours) || 168);
+        var defaultHours = Math.min(maxHours, Math.max(1, Number(caps.defaultExpirationHours) || 24));
+        var selectedHours = defaultHours;
+        var customMode = false;
+
+        var overlay = document.createElement('div');
+        overlay.id = MODAL_ID;
+        overlay.className = 'jf-sp-modal-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.addEventListener('click', function (e) {
+            if (e.target === overlay) {
+                closeShareModal();
+            }
+        });
+
+        var card = document.createElement('div');
+        card.className = 'jf-sp-modal-card';
+
+        var header = document.createElement('div');
+        header.className = 'jf-sp-modal-header';
+
+        var headerText = document.createElement('div');
+        var title = document.createElement('h2');
+        title.className = 'jf-sp-modal-title';
+        title.textContent = '建立限時分享連結';
+
+        var subtitle = document.createElement('p');
+        subtitle.className = 'jf-sp-modal-subtitle';
+        subtitle.textContent = (initialItemInfo && initialItemInfo.itemName) ? initialItemInfo.itemName : '此影片';
+
+        headerText.appendChild(title);
+        headerText.appendChild(subtitle);
+
+        var closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'jf-sp-close-btn';
+        closeBtn.textContent = '×';
+        closeBtn.setAttribute('aria-label', '關閉');
+        closeBtn.addEventListener('click', closeShareModal);
+
+        header.appendChild(headerText);
+        header.appendChild(closeBtn);
+        card.appendChild(header);
+
+        // Form
+        var form = document.createElement('form');
+
+        // Presets
+        var presetField = document.createElement('div');
+        presetField.className = 'jf-sp-field';
+        var presetLabel = document.createElement('label');
+        presetLabel.className = 'jf-sp-label';
+        presetLabel.textContent = '有效時間（最長 ' + maxHours + ' 小時）';
+        presetField.appendChild(presetLabel);
+
+        var presetsWrap = document.createElement('div');
+        presetsWrap.className = 'jf-sp-presets';
+
+        var presetDefs = [
+            { label: '1 小時', hours: 1 },
+            { label: '6 小時', hours: 6 },
+            { label: '24 小時', hours: 24 },
+            { label: '3 天', hours: 72 },
+            { label: '7 天', hours: 168 }
+        ].filter(function (p) { return p.hours <= maxHours; });
+        presetDefs.push({ label: '自訂', hours: null });
+
+        var customInputWrap = document.createElement('div');
+        customInputWrap.style.marginTop = '8px';
+        customInputWrap.style.display = 'none';
+        var customHoursInput = document.createElement('input');
+        customHoursInput.type = 'number';
+        customHoursInput.min = '0.1';
+        customHoursInput.max = String(maxHours);
+        customHoursInput.step = 'any';
+        customHoursInput.value = String(defaultHours);
+        customHoursInput.className = 'jf-sp-input';
+        customHoursInput.placeholder = '輸入有效小時數';
+        customInputWrap.appendChild(customHoursInput);
+
+        var presetButtons = [];
+        presetDefs.forEach(function (def) {
+            var pBtn = document.createElement('button');
+            pBtn.type = 'button';
+            pBtn.className = 'jf-sp-preset-btn';
+            pBtn.textContent = def.label;
+            if (def.hours === defaultHours) {
+                pBtn.classList.add('active');
+            }
+            pBtn.addEventListener('click', function () {
+                presetButtons.forEach(function (b) { b.classList.remove('active'); });
+                pBtn.classList.add('active');
+                if (def.hours === null) {
+                    customMode = true;
+                    customInputWrap.style.display = 'block';
+                } else {
+                    customMode = false;
+                    selectedHours = def.hours;
+                    customInputWrap.style.display = 'none';
+                }
+            });
+            presetButtons.push(pBtn);
+            presetsWrap.appendChild(pBtn);
+        });
+
+        presetField.appendChild(presetsWrap);
+        presetField.appendChild(customInputWrap);
+        form.appendChild(presetField);
+
+        // Password & MaxViews row
+        var row = document.createElement('div');
+        row.className = 'jf-sp-row';
+
+        var pwdField = document.createElement('div');
+        pwdField.className = 'jf-sp-field';
+        var pwdLabel = document.createElement('label');
+        pwdLabel.className = 'jf-sp-label';
+        pwdLabel.textContent = '觀看密碼（選填）';
+        var pwdInput = document.createElement('input');
+        pwdInput.type = 'password';
+        pwdInput.className = 'jf-sp-input';
+        pwdInput.placeholder = '留空表示無需密碼';
+        pwdField.appendChild(pwdLabel);
+        pwdField.appendChild(pwdInput);
+
+        var viewsField = document.createElement('div');
+        viewsField.className = 'jf-sp-field';
+        var viewsLabel = document.createElement('label');
+        viewsLabel.className = 'jf-sp-label';
+        viewsLabel.textContent = '觀看次數上限（選填）';
+        var viewsInput = document.createElement('input');
+        viewsInput.type = 'number';
+        viewsInput.min = '1';
+        viewsInput.step = '1';
+        viewsInput.className = 'jf-sp-input';
+        viewsInput.placeholder = '留空表示不限次數';
+        viewsField.appendChild(viewsLabel);
+        viewsField.appendChild(viewsInput);
+
+        row.appendChild(pwdField);
+        row.appendChild(viewsField);
+        form.appendChild(row);
+
+        // Note
+        var noteField = document.createElement('div');
+        noteField.className = 'jf-sp-field';
+        var noteLabel = document.createElement('label');
+        noteLabel.className = 'jf-sp-label';
+        noteLabel.textContent = '備註（選填）';
+        var noteInput = document.createElement('input');
+        noteInput.type = 'text';
+        noteInput.maxLength = 120;
+        noteInput.className = 'jf-sp-input';
+        noteInput.placeholder = '例如：給朋友試看';
+        noteField.appendChild(noteLabel);
+        noteField.appendChild(noteInput);
+        form.appendChild(noteField);
+
+        var errorEl = document.createElement('div');
+        errorEl.className = 'jf-sp-error';
+        form.appendChild(errorEl);
+
+        var actions = document.createElement('div');
+        actions.className = 'jf-sp-actions';
+
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'jf-sp-btn jf-sp-btn-secondary';
+        cancelBtn.textContent = '取消';
+        cancelBtn.addEventListener('click', closeShareModal);
+
+        var createBtn = document.createElement('button');
+        createBtn.type = 'submit';
+        createBtn.className = 'jf-sp-btn jf-sp-btn-primary';
+        createBtn.textContent = '產生分享連結';
+
+        actions.appendChild(cancelBtn);
+        actions.appendChild(createBtn);
+        form.appendChild(actions);
+        card.appendChild(form);
+
+        // Result box
+        var resultBox = document.createElement('div');
+        resultBox.className = 'jf-sp-result-box';
+        resultBox.style.display = 'none';
+        var resultHint = document.createElement('div');
+        resultHint.style.fontWeight = '600';
+        resultHint.style.fontSize = '0.88rem';
+        resultHint.textContent = '已建立分享連結（可直接貼給對方觀看）：';
+        var resultRow = document.createElement('div');
+        resultRow.className = 'jf-sp-result-url-row';
+        var resultUrlInput = document.createElement('input');
+        resultUrlInput.type = 'text';
+        resultUrlInput.readOnly = true;
+        resultUrlInput.className = 'jf-sp-result-url';
+        var copyResultBtn = document.createElement('button');
+        copyResultBtn.type = 'button';
+        copyResultBtn.className = 'jf-sp-btn jf-sp-btn-primary jf-sp-btn-sm';
+        copyResultBtn.textContent = '複製連結';
+        copyResultBtn.addEventListener('click', function () {
+            copyTextToClipboard(resultUrlInput.value).then(function () {
+                copyResultBtn.textContent = '已複製!';
+                window.setTimeout(function () { copyResultBtn.textContent = '複製連結'; }, 1800);
+            });
+        });
+        resultRow.appendChild(resultUrlInput);
+        resultRow.appendChild(copyResultBtn);
+        resultBox.appendChild(resultHint);
+        resultBox.appendChild(resultRow);
+        card.appendChild(resultBox);
+
+        // Existing links list
+        var existingSection = document.createElement('div');
+        existingSection.className = 'jf-sp-existing-section';
+        var existingTitle = document.createElement('h3');
+        existingTitle.className = 'jf-sp-existing-title';
+        existingTitle.textContent = '此影片的分享連結';
+        var existingList = document.createElement('div');
+        existingList.className = 'jf-sp-link-list';
+        existingSection.appendChild(existingTitle);
+        existingSection.appendChild(existingList);
+        card.appendChild(existingSection);
+
+        function renderExistingLinks(links) {
+            existingList.innerHTML = '';
+            if (!links || links.length === 0) {
+                var empty = document.createElement('div');
+                empty.style.color = 'rgba(255,255,255,0.55)';
+                empty.style.fontSize = '0.84rem';
+                empty.textContent = '目前尚未建立分享連結。';
+                existingList.appendChild(empty);
+                return;
+            }
+
+            links.forEach(function (link) {
+                var rowEl = document.createElement('div');
+                rowEl.className = 'jf-sp-link-item';
+
+                var meta = document.createElement('div');
+                meta.className = 'jf-sp-link-meta';
+
+                var top = document.createElement('div');
+                top.className = 'jf-sp-link-meta-top';
+
+                var badge = document.createElement('span');
+                var isActive = link.status === 'Active';
+                badge.className = 'jf-sp-status-tag ' + (isActive ? 'jf-sp-status-active' : 'jf-sp-status-inactive');
+                badge.textContent = isActive ? '啟用中' : (link.status === 'Revoked' ? '已撤銷' : (link.status === 'ViewLimitReached' ? '已達上限' : '已過期'));
+                top.appendChild(badge);
+
+                if (link.hasPassword) {
+                    var pwdTag = document.createElement('span');
+                    pwdTag.className = 'jf-sp-status-tag jf-sp-status-inactive';
+                    pwdTag.textContent = '密碼保護';
+                    top.appendChild(pwdTag);
+                }
+
+                var viewsText = document.createElement('span');
+                viewsText.style.color = 'rgba(255,255,255,0.72)';
+                viewsText.textContent = '觀看：' + link.currentViews + ' / ' + (link.maxViews ? link.maxViews : '不限');
+                top.appendChild(viewsText);
+
+                var bottom = document.createElement('div');
+                bottom.style.color = 'rgba(255,255,255,0.6)';
+                var expStr = link.expiresAtUtc ? new Date(link.expiresAtUtc).toLocaleString() : '-';
+                bottom.textContent = '到期：' + expStr + (link.note ? ' · ' + link.note : '');
+
+                meta.appendChild(top);
+                meta.appendChild(bottom);
+
+                var ops = document.createElement('div');
+                ops.className = 'jf-sp-link-ops';
+
+                if (isActive) {
+                    var cpBtn = document.createElement('button');
+                    cpBtn.type = 'button';
+                    cpBtn.className = 'jf-sp-btn jf-sp-btn-secondary jf-sp-btn-sm';
+                    cpBtn.textContent = '複製';
+                    cpBtn.addEventListener('click', function () {
+                        copyTextToClipboard(link.shareUrl).then(function () {
+                            cpBtn.textContent = '已複製';
+                            window.setTimeout(function () { cpBtn.textContent = '複製'; }, 1500);
+                        });
+                    });
+                    ops.appendChild(cpBtn);
+
+                    var revBtn = document.createElement('button');
+                    revBtn.type = 'button';
+                    revBtn.className = 'jf-sp-btn jf-sp-btn-danger';
+                    revBtn.textContent = '撤銷';
+                    revBtn.addEventListener('click', function () {
+                        revBtn.disabled = true;
+                        nativeFetch(buildApiUrl('/SharePlay/Links/' + encodeURIComponent(link.id) + '/Revoke'), {
+                            method: 'POST',
+                            headers: buildAuthHeaders(entry.AccessToken)
+                        }).then(function () {
+                            fetchItemShareInfo(itemId, entry, true, function (fresh) {
+                                renderExistingLinks(fresh.links || []);
+                            });
+                        }).catch(function () {
+                            revBtn.disabled = false;
+                        });
+                    });
+                    ops.appendChild(revBtn);
+                }
+
+                rowEl.appendChild(meta);
+                rowEl.appendChild(ops);
+                existingList.appendChild(rowEl);
+            });
+        }
+
+        renderExistingLinks(initialItemInfo ? initialItemInfo.links : []);
+
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            errorEl.textContent = '';
+
+            var hours = customMode ? parseFloat(customHoursInput.value) : selectedHours;
+            if (isNaN(hours) || hours <= 0) {
+                errorEl.textContent = '請輸入有效的分享時數。';
+                return;
+            }
+
+            var maxViewsVal = viewsInput.value ? parseInt(viewsInput.value, 10) : null;
+            if (viewsInput.value && (isNaN(maxViewsVal) || maxViewsVal <= 0)) {
+                errorEl.textContent = '觀看次數上限必須為大於 0 的整數。';
+                return;
+            }
+
+            createBtn.disabled = true;
+            var headers = buildAuthHeaders(entry.AccessToken);
+            headers['Content-Type'] = 'application/json';
+
+            nativeFetch(buildApiUrl('/SharePlay/Links'), {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({
+                    itemId: itemId,
+                    expirationHours: hours,
+                    password: pwdInput.value || null,
+                    maxViews: maxViewsVal,
+                    note: noteInput.value || null
+                })
+            })
+                .then(function (res) {
+                    return res.json().catch(function () { return {}; }).then(function (body) {
+                        return { ok: res.ok, body: body };
+                    });
+                })
+                .then(function (result) {
+                    createBtn.disabled = false;
+                    if (!result.ok || !result.body || !result.body.shareUrl) {
+                        errorEl.textContent = (result.body && result.body.message) || '建立分享連結失敗。';
+                        return;
+                    }
+
+                    resultUrlInput.value = result.body.shareUrl;
+                    resultBox.style.display = 'block';
+                    pwdInput.value = '';
+                    noteInput.value = '';
+
+                    fetchItemShareInfo(itemId, entry, true, function (fresh) {
+                        renderExistingLinks(fresh.links || []);
+                    });
+                })
+                .catch(function () {
+                    createBtn.disabled = false;
+                    errorEl.textContent = '網路錯誤，無法建立分享連結。';
+                });
+        });
+
+        overlay.appendChild(card);
+        (document.body || document.documentElement).appendChild(overlay);
+    }
+
+    function syncCreatorUi(entry) {
+        document.documentElement.classList.remove('jf-shareplay-mode', 'jf-shareplay-in-player');
+
+        if (!entry || !entry.AccessToken || !entry.UserId || window.__JELLYFIN_GUEST_MODE__ === true) {
+            removeDetailShareButton();
+            return;
+        }
+
+        var itemId = parseDetailsItemIdFromHash();
+        if (!itemId) {
+            removeDetailShareButton();
+            return;
+        }
+
+        ensureCapabilities(entry, function (caps) {
+            if (!caps || !caps.enabled || !caps.canCreate) {
+                removeDetailShareButton();
+                return;
+            }
+
+            fetchItemShareInfo(itemId, entry, false, function (info) {
+                var currentItemId = parseDetailsItemIdFromHash();
+                if (!currentItemId || normalizeId(currentItemId) !== normalizeId(itemId)) {
+                    return;
+                }
+                if (info && info.canCreate && info.shareable) {
+                    mountDetailShareButton(itemId, info, entry, caps);
+                } else {
+                    removeDetailShareButton();
+                }
+            });
+        });
+    }
+
+    function syncUi() {
+        syncScheduled = false;
+        var entry = getCurrentServerEntry();
+
+        if (isShareViewerAccount(entry)) {
+            activateViewerMode(entry);
+            return;
+        }
+
+        syncCreatorUi(entry);
+    }
+
+    function scheduleSync() {
+        if (syncScheduled) {
+            return;
+        }
+        syncScheduled = true;
+        window.setTimeout(syncUi, 60);
+    }
+
+    installExpirationNetworkHooks();
+    window.addEventListener('hashchange', scheduleSync);
+    window.addEventListener('popstate', scheduleSync);
+
+    if (typeof MutationObserver === 'function') {
+        var observer = new MutationObserver(scheduleSync);
+        var startObserver = function () {
+            if (document.body) {
+                observer.observe(document.body, { childList: true, subtree: true });
+            }
+            scheduleSync();
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', startObserver);
+        } else {
+            startObserver();
+        }
+    } else {
+        scheduleSync();
+    }
+})();
