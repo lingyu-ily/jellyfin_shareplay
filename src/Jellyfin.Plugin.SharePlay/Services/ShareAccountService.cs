@@ -37,6 +37,8 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
     private volatile ShareUserIdentity? _cachedIdentity;
     private string? _cachedUsername;
     private bool _cachedAllowRemoteAccess;
+    private SubtitlePlaybackMode _cachedSubtitleMode;
+    private string? _cachedSubtitleLanguagePreference;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ShareAccountService"/> class.
@@ -79,11 +81,14 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
 
         var config = _configProvider.Current;
         var username = NormalizeUsername(config.ShareUsername);
+        var subtitleLanguage = NormalizeSubtitleLanguage(config.DefaultSubtitleLanguagePreference);
 
         var existing = _cachedIdentity;
         if (existing is not null
             && string.Equals(_cachedUsername, username, StringComparison.OrdinalIgnoreCase)
-            && _cachedAllowRemoteAccess == config.AllowRemoteShareAccess)
+            && _cachedAllowRemoteAccess == config.AllowRemoteShareAccess
+            && _cachedSubtitleMode == config.DefaultSubtitleMode
+            && string.Equals(_cachedSubtitleLanguagePreference, subtitleLanguage, StringComparison.OrdinalIgnoreCase))
         {
             return existing;
         }
@@ -98,16 +103,23 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
 
             config = _configProvider.Current;
             username = NormalizeUsername(config.ShareUsername);
+            subtitleLanguage = NormalizeSubtitleLanguage(config.DefaultSubtitleLanguagePreference);
 
             existing = _cachedIdentity;
             if (existing is not null
                 && string.Equals(_cachedUsername, username, StringComparison.OrdinalIgnoreCase)
-                && _cachedAllowRemoteAccess == config.AllowRemoteShareAccess)
+                && _cachedAllowRemoteAccess == config.AllowRemoteShareAccess
+                && _cachedSubtitleMode == config.DefaultSubtitleMode
+                && string.Equals(_cachedSubtitleLanguagePreference, subtitleLanguage, StringComparison.OrdinalIgnoreCase))
             {
                 return existing;
             }
 
-            var shareUser = await EnsureManagedUserEntityAsync(username, config.AllowRemoteShareAccess).ConfigureAwait(false);
+            var shareUser = await EnsureManagedUserEntityAsync(
+                username,
+                config.AllowRemoteShareAccess,
+                config.DefaultSubtitleMode,
+                subtitleLanguage).ConfigureAwait(false);
             var identity = new ShareUserIdentity(
                 ServerId: _applicationHost.SystemId,
                 UserId: shareUser.Id,
@@ -116,6 +128,8 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
             _cachedIdentity = identity;
             _cachedUsername = username;
             _cachedAllowRemoteAccess = config.AllowRemoteShareAccess;
+            _cachedSubtitleMode = config.DefaultSubtitleMode;
+            _cachedSubtitleLanguagePreference = subtitleLanguage;
             return identity;
         }
         finally
@@ -206,6 +220,7 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
     {
         _cachedIdentity = null;
         _cachedUsername = null;
+        _cachedSubtitleLanguagePreference = null;
     }
 
     /// <inheritdoc />
@@ -234,7 +249,18 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
             : configuredUsername.Trim();
     }
 
-    private async Task<User> EnsureManagedUserEntityAsync(string username, bool allowRemoteAccess)
+    private static string NormalizeSubtitleLanguage(string? configuredLanguage)
+    {
+        return string.IsNullOrWhiteSpace(configuredLanguage)
+            ? string.Empty
+            : configuredLanguage.Trim();
+    }
+
+    private async Task<User> EnsureManagedUserEntityAsync(
+        string username,
+        bool allowRemoteAccess,
+        SubtitlePlaybackMode subtitleMode,
+        string subtitleLanguagePreference)
     {
         var user = _userManager.GetUserByName(username);
         var created = false;
@@ -251,14 +277,46 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
             user = _userManager.GetUserById(user.Id) ?? user;
         }
 
-        var changed = ApplyPermissions(user, allowRemoteAccess);
-        if (created || changed)
+        var permissionsChanged = ApplyPermissions(user, allowRemoteAccess);
+        var subtitlePrefsChanged = ApplySubtitlePreferences(user, subtitleMode, subtitleLanguagePreference);
+        if (created || permissionsChanged || subtitlePrefsChanged)
         {
             await _userManager.UpdateUserAsync(user).ConfigureAwait(false);
             user = _userManager.GetUserById(user.Id) ?? user;
         }
 
         return user;
+    }
+
+    private static bool ApplySubtitlePreferences(
+        User user,
+        SubtitlePlaybackMode subtitleMode,
+        string subtitleLanguagePreference)
+    {
+        var changed = false;
+
+        if (user.SubtitleMode != subtitleMode)
+        {
+            user.SubtitleMode = subtitleMode;
+            changed = true;
+        }
+
+        var currentLanguage = user.SubtitleLanguagePreference ?? string.Empty;
+        if (!string.Equals(currentLanguage, subtitleLanguagePreference, StringComparison.Ordinal))
+        {
+            user.SubtitleLanguagePreference = subtitleLanguagePreference;
+            changed = true;
+        }
+
+        // Disable remembering subtitle selections so one viewer's choice (or an accidental Off state)
+        // never sticks in UserData for future SharePlay recipients.
+        if (user.RememberSubtitleSelections)
+        {
+            user.RememberSubtitleSelections = false;
+            changed = true;
+        }
+
+        return changed;
     }
 
     private static bool ApplyPermissions(User user, bool allowRemoteAccess)

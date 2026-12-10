@@ -5,6 +5,7 @@ using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
+using MediaBrowser.Model.Configuration;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -124,6 +125,10 @@ public sealed class SharePlayAccessGuardMiddleware
                 await _next(context).ConfigureAwait(false);
                 return;
 
+            case SharePlayRequestCategory.EncodingSubtitleConfigRead:
+                await WriteSanitizedEncodingConfigAsync(context, serverConfigurationManager).ConfigureAwait(false);
+                return;
+
             case SharePlayRequestCategory.SelfUserRead:
             case SharePlayRequestCategory.SelfUserImageRead:
                 if (IsUserIdAllowed(classification, shareUserId))
@@ -143,11 +148,11 @@ public sealed class SharePlayAccessGuardMiddleware
                 return;
 
             case SharePlayRequestCategory.PlaybackStopped:
-                await HandlePlaybackStoppedNoOpAsync(context, grant.DeviceId, transcodeManager).ConfigureAwait(false);
+                await HandlePlaybackStoppedNoOpAsync(context, grant.DeviceId, authInfo.DeviceId, transcodeManager).ConfigureAwait(false);
                 return;
 
             case SharePlayRequestCategory.ActiveEncodingsDelete:
-                await HandleActiveEncodingsDeleteAsync(context, grant.DeviceId, transcodeManager).ConfigureAwait(false);
+                await HandleActiveEncodingsDeleteAsync(context, grant.DeviceId, authInfo.DeviceId, transcodeManager).ConfigureAwait(false);
                 return;
 
             case SharePlayRequestCategory.ItemPlaybackOrStream:
@@ -330,18 +335,20 @@ public sealed class SharePlayAccessGuardMiddleware
     private async Task HandlePlaybackStoppedNoOpAsync(
         HttpContext context,
         string grantDeviceId,
+        string? callerDeviceId,
         ITranscodeManager transcodeManager)
     {
         var (playSessionId, _) = await TryExtractPlaySessionInfoAsync(context).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(playSessionId))
         {
+            var effectiveDeviceId = !string.IsNullOrWhiteSpace(callerDeviceId) ? callerDeviceId : grantDeviceId;
             try
             {
-                await transcodeManager.KillTranscodingJobs(grantDeviceId, playSessionId, _ => true).ConfigureAwait(false);
+                await transcodeManager.KillTranscodingJobs(effectiveDeviceId, playSessionId, _ => true).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Unable to kill transcoding job {PlaySessionId} for SharePlay device {DeviceId}.", playSessionId, grantDeviceId);
+                _logger.LogDebug(ex, "Unable to kill transcoding job {PlaySessionId} for SharePlay device {DeviceId}.", playSessionId, effectiveDeviceId);
             }
         }
 
@@ -351,14 +358,23 @@ public sealed class SharePlayAccessGuardMiddleware
     private async Task HandleActiveEncodingsDeleteAsync(
         HttpContext context,
         string grantDeviceId,
+        string? callerDeviceId,
         ITranscodeManager transcodeManager)
     {
         var requestedDeviceId = context.Request.Query["deviceId"].ToString();
         var playSessionId = context.Request.Query["playSessionId"].ToString();
+        var hasPlaySessionId = !string.IsNullOrWhiteSpace(playSessionId);
 
-        // Only allow killing transcoding jobs owned by THIS grant's device.
-        if (!string.IsNullOrWhiteSpace(requestedDeviceId)
-            && !string.Equals(requestedDeviceId, grantDeviceId, StringComparison.OrdinalIgnoreCase))
+        // Allow killing transcoding jobs owned by THIS grant's device, or (when a 128-bit playSessionId
+        // is supplied, as Jellyfin Web does when switching subtitles/burn-in transcoding) matching the
+        // authenticated caller's own browser DeviceId. Without a playSessionId, strictly require grantDeviceId.
+        var matchesGrantDevice = string.IsNullOrWhiteSpace(requestedDeviceId)
+                                 || string.Equals(requestedDeviceId, grantDeviceId, StringComparison.OrdinalIgnoreCase);
+        var matchesCallerDeviceWithSession = hasPlaySessionId
+                                             && !string.IsNullOrWhiteSpace(callerDeviceId)
+                                             && string.Equals(requestedDeviceId, callerDeviceId, StringComparison.OrdinalIgnoreCase);
+
+        if (!matchesGrantDevice && !matchesCallerDeviceWithSession)
         {
             await WriteJsonErrorAsync(
                 context,
@@ -369,19 +385,46 @@ public sealed class SharePlayAccessGuardMiddleware
             return;
         }
 
+        var effectiveDeviceId = hasPlaySessionId && !string.IsNullOrWhiteSpace(requestedDeviceId)
+            ? requestedDeviceId
+            : grantDeviceId;
+
         try
         {
             await transcodeManager.KillTranscodingJobs(
-                grantDeviceId,
-                string.IsNullOrWhiteSpace(playSessionId) ? null : playSessionId,
+                effectiveDeviceId,
+                hasPlaySessionId ? playSessionId : null,
                 _ => true).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Unable to kill active encodings for SharePlay device {DeviceId}.", grantDeviceId);
+            _logger.LogDebug(ex, "Unable to kill active encodings for SharePlay device {DeviceId}.", effectiveDeviceId);
         }
 
         context.Response.StatusCode = StatusCodes.Status204NoContent;
+    }
+
+    private static async Task WriteSanitizedEncodingConfigAsync(
+        HttpContext context,
+        IServerConfigurationManager serverConfigurationManager)
+    {
+        EncodingOptions? encoding = null;
+        try
+        {
+            encoding = serverConfigurationManager.GetConfiguration("encoding") as EncodingOptions;
+        }
+        catch
+        {
+            encoding = null;
+        }
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            EnableFallbackFont = encoding?.EnableFallbackFont ?? false,
+            EnableSubtitleExtraction = encoding?.EnableSubtitleExtraction ?? true
+        });
+
+        await WriteRawJsonAsync(context, payload).ConfigureAwait(false);
     }
 
     private static async Task<(string? PlaySessionId, bool? IsPaused)> TryExtractPlaySessionInfoAsync(HttpContext context)

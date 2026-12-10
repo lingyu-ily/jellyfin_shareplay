@@ -8,6 +8,14 @@
         "category":  "General",
         "versions":  [
                          {
+                             "version":  "1.0.2.0",
+                             "changelog":  "Add TV Series and Season sharing support, and fix subtitle playback (ASS/SSA encoding config, PGS/burn-in active encoding cleanup, default Always/chi subtitle preferences with dashboard settings, and multi-version alternate item scope).",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://raw.githubusercontent.com/lingyu-ily/jellyfin_shareplay/main/releases/jellyfin-shareplay_1.0.2.0.zip",
+                             "checksum":  "0d7bf1beb2ba7a60e3f601f915150fc7",
+                             "timestamp":  "2026-12-10T16:44:39Z"
+                         },
+                         {
                              "version":  "1.0.1.0",
                              "changelog":  "Fix camelCase JSON serialization of ShareLinkDto under Jellyfin PascalCase serializer so link creation and admin table display all fields properly.",
                              "targetAbi":  "12.4.0.0",

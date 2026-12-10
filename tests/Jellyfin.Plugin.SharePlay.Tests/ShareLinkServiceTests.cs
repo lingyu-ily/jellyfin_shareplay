@@ -11,6 +11,7 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -343,6 +344,48 @@ public sealed class ShareLinkServiceTests : IDisposable
         Assert.True(scope.AllowsShowEpisodes(seriesId, season1Id, null));
         Assert.False(scope.AllowsShowSeasons(seriesId));
         Assert.False(scope.AllowsShowNextUp(seriesId, null));
+    }
+
+    [Fact]
+    public async Task SingleItemShare_WithLinkedAlternateVersions_AllowsAlternateVersionPlaybackAndSubtitles()
+    {
+        var store = new JsonShareLinkStore(_storePath, NullLogger<JsonShareLinkStore>.Instance);
+        var config = new PluginConfiguration { EnableSharePlay = true };
+        var service = CreateService(store, config, out _, out var libraryMock);
+
+        var admin = CreateUser("admin", isAdmin: true);
+        var primaryMovieId = Guid.NewGuid();
+        var altMovieId = Guid.NewGuid();
+        var otherMovieId = Guid.NewGuid();
+
+        var movie = new Movie
+        {
+            Id = primaryMovieId,
+            Name = "Interstellar",
+            LinkedAlternateVersions =
+            [
+                new LinkedChild { ItemId = altMovieId }
+            ]
+        };
+
+        libraryMock.Setup(l => l.GetItemById<BaseItem>(primaryMovieId, admin)).Returns(movie);
+        libraryMock.Setup(l => l.GetItemById(primaryMovieId)).Returns(movie);
+
+        var link = await service.CreateLinkAsync(
+            admin,
+            new CreateShareLinkRequest { ItemId = primaryMovieId, ExpirationHours = 24 },
+            TestContext.Current.CancellationToken);
+
+        var redeemed = await service.RedeemAsync(link.Code, null, null, "127.0.0.1", TestContext.Current.CancellationToken);
+        var active = service.TryResolveActiveGrant(redeemed.Grant!.AccessToken);
+        Assert.NotNull(active);
+        var scope = active!.GetEffectiveScope();
+
+        Assert.True(scope.AllowsPlayback(primaryMovieId));
+        Assert.True(scope.AllowsPlayback(altMovieId));
+        Assert.True(scope.AllowsMetadata(altMovieId));
+        Assert.True(scope.AllowsImage(altMovieId));
+        Assert.False(scope.AllowsPlayback(otherMovieId));
     }
 
     private static User CreateUser(string username, bool isAdmin)

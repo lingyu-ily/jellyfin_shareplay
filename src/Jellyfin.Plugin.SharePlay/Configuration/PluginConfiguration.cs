@@ -1,3 +1,4 @@
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.SharePlay.Configuration;
@@ -64,4 +65,16 @@ public class PluginConfiguration : BasePluginConfiguration
     /// (for example, managed guest accounts such as <c>jellyfin-guest</c>).
     /// </summary>
     public string ExcludedCreatorUsernames { get; set; } = "jellyfin-guest";
+
+    /// <summary>
+    /// Gets or sets the default subtitle playback mode applied to the managed SharePlay account.
+    /// Defaults to <see cref="SubtitlePlaybackMode.Always"/> so shared videos automatically display subtitles when available.
+    /// </summary>
+    public SubtitlePlaybackMode DefaultSubtitleMode { get; set; } = SubtitlePlaybackMode.Always;
+
+    /// <summary>
+    /// Gets or sets the preferred ISO 639-2 subtitle language code (e.g. <c>chi</c>, <c>zho</c>, <c>eng</c>)
+    /// applied to the managed SharePlay account. Leave empty to select any available subtitle track.
+    /// </summary>
+    public string DefaultSubtitleLanguagePreference { get; set; } = "chi";
 }

@@ -1,14 +1,14 @@
 {
   "category": "General",
-  "changelog": "Fix camelCase JSON serialization of ShareLinkDto under Jellyfin's PascalCase ASP.NET Core serializer so link creation and admin table display all fields properly.",
+  "changelog": "Add TV Series and Season sharing support, and fix subtitle playback (ASS/SSA encoding config, PGS/burn-in active encoding cleanup, default Always/chi subtitle preferences with dashboard settings, and multi-version alternate item scope).",
   "description": "Create time-limited share links so recipients can watch a specific video directly on Jellyfin's native item page without needing an account, with optional password protection, view count limits, and strict item-level isolation.",
   "guid": "d8e4a7c2-5b1f-4e93-a6c4-9f2b7e1d3a85",
   "name": "SharePlay",
   "overview": "Time-limited video share links with native Jellyfin item page playback, password protection, view limits, and strict single-item isolation.",
   "owner": "lingyu-ily",
   "targetAbi": "12.4.0.0",
-  "timestamp": "2026-12-10T00:00:00Z",
-  "version": "1.0.1.0",
+  "timestamp": "2026-12-10T16:43:00Z",
+  "version": "1.0.2.0",
   "status": "Active",
   "autoUpdate": false,
   "assemblies": [

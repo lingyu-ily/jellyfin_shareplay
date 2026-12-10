@@ -28,6 +28,10 @@ public sealed class SharePlayRequestClassifierTests
     [InlineData("GET", "/Videos/11111111222233334444555566667777/master.m3u8")]
     [InlineData("GET", "/Videos/11111111222233334444555566667777/hls1/main/0.ts")]
     [InlineData("GET", "/Videos/11111111222233334444555566667777/src1/Subtitles/2/Stream.vtt")]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/src1/Subtitles/2/0/Stream.ass")]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/src1/Subtitles/2/0/Stream.js")]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/src1/Subtitles/2/0/Stream.pgssub")]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/src1/Subtitles/2/subtitles.m3u8")]
     [InlineData("GET", "/Videos/11111111222233334444555566667777/src1/Attachments/3")]
     [InlineData("GET", "/Videos/11111111222233334444555566667777/Trickplay/320/0.jpg")]
     [InlineData("GET", "/MediaSegments/11111111222233334444555566667777")]
@@ -44,12 +48,34 @@ public sealed class SharePlayRequestClassifierTests
     [InlineData("POST", "/UserFavoriteItems/11111111222233334444555566667777")]
     [InlineData("DELETE", "/Items/11111111222233334444555566667777")]
     [InlineData("GET", "/Users")]
+    [InlineData("GET", "/System/Configuration")]
+    [InlineData("GET", "/System/Configuration/network")]
+    [InlineData("POST", "/System/Configuration/encoding")]
     [InlineData("GET", "/Audio/11111111222233334444555566667777/stream")]
     [InlineData("POST", "/LiveStreams/Open")]
     public void Classify_SensitiveAndDownloadRoutes_AlwaysForbidden(string method, string path)
     {
         var result = SharePlayRequestClassifier.Classify(method, path);
         Assert.Equal(SharePlayRequestCategory.Forbidden, result.Category);
+    }
+
+    [Theory]
+    [InlineData("GET", "/System/Configuration/encoding", null)]
+    [InlineData("HEAD", "/System/Configuration/encoding", null)]
+    [InlineData("GET", "/jellyfin/System/Configuration/encoding", "/jellyfin")]
+    public void Classify_EncodingConfigurationRead_ClassifiesAsEncodingSubtitleConfigRead(string method, string path, string? baseUrl)
+    {
+        var result = SharePlayRequestClassifier.Classify(method, path, baseUrl: baseUrl);
+        Assert.Equal(SharePlayRequestCategory.EncodingSubtitleConfigRead, result.Category);
+    }
+
+    [Theory]
+    [InlineData("GET", "/FallbackFont/Fonts")]
+    [InlineData("GET", "/FallbackFont/Fonts/NotoSansTC.woff2")]
+    public void Classify_FallbackFontRoutes_ClassifiesAsSystemBootstrapRead(string method, string path)
+    {
+        var result = SharePlayRequestClassifier.Classify(method, path);
+        Assert.Equal(SharePlayRequestCategory.SystemBootstrapRead, result.Category);
     }
 
     [Fact]

@@ -63,7 +63,7 @@ public sealed class ShareScopeResolver : IShareScopeResolver
 
         if (scopeKind == ShareScopeKind.SingleItem)
         {
-            return ResolvedShareScope.FromSingleItemGrant(grant);
+            return ResolveSingleItemScope(grant);
         }
 
         return ResolveCollectionScopeCached(scopeKind, grant.AllowedItemId, preloadedRoot: null);
@@ -95,6 +95,43 @@ public sealed class ShareScopeResolver : IShareScopeResolver
 
         _cache.TryRemove((ShareScopeKind.Series, rootItemId), out _);
         _cache.TryRemove((ShareScopeKind.Season, rootItemId), out _);
+    }
+
+    private ResolvedShareScope ResolveSingleItemScope(ShareGrantRecord grant)
+    {
+        var baseScope = ResolvedShareScope.FromSingleItemGrant(grant);
+        if (grant.AllowedItemId == Guid.Empty)
+        {
+            return baseScope;
+        }
+
+        if (_libraryManager.GetItemById(grant.AllowedItemId) is not Video video
+            || video.LinkedAlternateVersions is null
+            || video.LinkedAlternateVersions.Length == 0)
+        {
+            return baseScope;
+        }
+
+        var playableIds = new HashSet<Guid>(baseScope.PlayableItemIds);
+        var metadataIds = new HashSet<Guid>(baseScope.MetadataItemIds);
+        var imageIds = new HashSet<Guid>(baseScope.ImageItemIds);
+        AddAlternateVersions(video, playableIds, metadataIds, imageIds);
+
+        return new ResolvedShareScope
+        {
+            ScopeKind = baseScope.ScopeKind,
+            RootItemId = baseScope.RootItemId,
+            SeriesId = baseScope.SeriesId,
+            SeasonNumber = baseScope.SeasonNumber,
+            PlayableItemIds = playableIds,
+            ContainerItemIds = baseScope.ContainerItemIds,
+            NavigationItemIds = baseScope.NavigationItemIds,
+            MetadataItemIds = metadataIds,
+            ImageItemIds = imageIds,
+            SeasonCount = baseScope.SeasonCount,
+            EpisodeCount = baseScope.EpisodeCount,
+            IsAvailable = baseScope.IsAvailable
+        };
     }
 
     private ResolvedShareScope ResolveCollectionScopeCached(

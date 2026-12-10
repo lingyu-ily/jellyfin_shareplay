@@ -7,6 +7,7 @@ using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
+using MediaBrowser.Model.Configuration;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -150,6 +151,67 @@ public sealed class SharePlayAccessGuardMiddlewareTests
 
         Assert.False(nextCalled);
         Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ActiveEncodingsDeleteWithPlaySessionAndCallerBrowserDevice_KillsJobAndReturns204()
+    {
+        var nextCalled = false;
+        var transcodeManager = new Mock<ITranscodeManager>();
+        var browserDeviceId = "browser-device-abc123";
+        var playSessionId = "1234567890abcdef1234567890abcdef";
+        var context = CreateContext(
+            "DELETE",
+            "/Videos/ActiveEncodings",
+            $"?deviceId={browserDeviceId}&playSessionId={playSessionId}");
+
+        var auth = ShareAuth();
+        auth.DeviceId = browserDeviceId;
+
+        await InvokeAsync(
+            CreateMiddleware(() => nextCalled = true),
+            context,
+            auth,
+            CreateActiveGrant(),
+            transcodeManager: transcodeManager);
+
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status204NoContent, context.Response.StatusCode);
+        transcodeManager.Verify(
+            t => t.KillTranscodingJobs(browserDeviceId, playSessionId, It.IsAny<Func<string, bool>>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_EncodingConfigurationRead_ReturnsSanitizedSubtitleFlagsOnly()
+    {
+        var nextCalled = false;
+        var context = CreateContext("GET", "/System/Configuration/encoding");
+        var encodingOptions = new EncodingOptions
+        {
+            EnableFallbackFont = true,
+            EnableSubtitleExtraction = true,
+            FallbackFontPath = "/secret/fonts/path",
+            TranscodingTempPath = "/secret/transcodes",
+            EncoderAppPath = "/usr/bin/ffmpeg"
+        };
+
+        await InvokeAsync(
+            CreateMiddleware(() => nextCalled = true),
+            context,
+            ShareAuth(),
+            CreateActiveGrant(),
+            encodingOptions: encodingOptions);
+
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        context.Response.Body.Seek(0, SeekOrigin.Begin);
+        var body = await new StreamReader(context.Response.Body).ReadToEndAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("\"EnableFallbackFont\":true", body);
+        Assert.Contains("\"EnableSubtitleExtraction\":true", body);
+        Assert.DoesNotContain("/secret/fonts/path", body);
+        Assert.DoesNotContain("/secret/transcodes", body);
+        Assert.DoesNotContain("/usr/bin/ffmpeg", body);
     }
 
     [Fact]
@@ -481,7 +543,8 @@ public sealed class SharePlayAccessGuardMiddlewareTests
         AuthorizationInfo authInfo,
         ActiveShareGrantContext? activeGrant,
         bool isKnownShareToken = false,
-        Mock<ITranscodeManager>? transcodeManager = null)
+        Mock<ITranscodeManager>? transcodeManager = null,
+        EncodingOptions? encodingOptions = null)
     {
         var accountService = new Mock<IShareAccountService>();
         accountService.Setup(a => a.IsShareUser(ShareUserId)).Returns(true);
@@ -492,6 +555,7 @@ public sealed class SharePlayAccessGuardMiddlewareTests
 
         var serverConfig = new Mock<IServerConfigurationManager>();
         serverConfig.Setup(s => s.GetConfiguration("network")).Returns(new NetworkConfiguration { BaseUrl = string.Empty });
+        serverConfig.Setup(s => s.GetConfiguration("encoding")).Returns(encodingOptions ?? new EncodingOptions());
 
         var authContext = new Mock<IAuthorizationContext>();
         authContext.Setup(a => a.GetAuthorizationInfo(context)).ReturnsAsync(authInfo);

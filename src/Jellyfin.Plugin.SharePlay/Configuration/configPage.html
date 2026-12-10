@@ -5,7 +5,7 @@
     <title>SharePlay 設定與連結管理</title>
 </head>
 <body>
-    <div id="SharePlayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+    <div id="SharePlayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
         <div data-role="content">
             <div class="content-primary">
                 <form id="SharePlayConfigForm">
@@ -106,6 +106,24 @@
                         <label class="inputLabel inputLabelUnfocused" for="ExcludedCreatorUsernames">禁止建立分享連結的帳號名稱（以逗號分隔）</label>
                         <input id="ExcludedCreatorUsernames" type="text" is="emby-input" />
                         <div class="fieldDescription">預設排除 jellyfin-guest，確保 GuestVisit 訪客帳號永遠無法建立分享連結。</div>
+                    </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="DefaultSubtitleMode">分享播放預設字幕模式</label>
+                        <select id="DefaultSubtitleMode" is="emby-select" class="emby-select-withcolor emby-select">
+                            <option value="Always">總是顯示字幕 (Always)</option>
+                            <option value="Default">依影片預設旗標 (Default)</option>
+                            <option value="Smart">智慧模式 (Smart)</option>
+                            <option value="OnlyForced">僅強制字幕 (OnlyForced)</option>
+                            <option value="None">預設不顯示字幕 (None)</option>
+                        </select>
+                        <div class="fieldDescription">控制透過分享連結播放時是否自動啟用字幕；預設為「總是顯示字幕」以確保無預設旗標的內嵌字幕也能自動顯示。</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="DefaultSubtitleLanguagePreference">分享播放偏好字幕語言代碼（ISO 639-2，選填）</label>
+                        <input id="DefaultSubtitleLanguagePreference" type="text" is="emby-input" />
+                        <div class="fieldDescription">預設為 chi（中文）；可留空讓系統自動選擇，或填入如 chi、zho、eng、jpn 等語言代碼。</div>
                     </div>
 
                     <div>
@@ -315,6 +333,23 @@
 
                 var pageEl = document.querySelector('#SharePlayConfigPage');
 
+                function normalizeSubtitleMode(value) {
+                    var map = {
+                        0: 'Default',
+                        1: 'Always',
+                        2: 'OnlyForced',
+                        3: 'None',
+                        4: 'Smart'
+                    };
+                    if (typeof value === 'number' && map[value]) {
+                        return map[value];
+                    }
+                    if (typeof value === 'string' && value) {
+                        return value;
+                    }
+                    return 'Always';
+                }
+
                 pageEl.addEventListener('pageshow', function () {
                     var page = this;
                     Dashboard.showLoadingMsg();
@@ -330,6 +365,10 @@
                         page.querySelector('#AllowRemoteShareAccess').checked = config.AllowRemoteShareAccess !== false;
                         page.querySelector('#ShareUsername').value = config.ShareUsername || 'jellyfin-shareplay';
                         page.querySelector('#ExcludedCreatorUsernames').value = config.ExcludedCreatorUsernames || 'jellyfin-guest';
+                        page.querySelector('#DefaultSubtitleMode').value = normalizeSubtitleMode(config.DefaultSubtitleMode);
+                        page.querySelector('#DefaultSubtitleLanguagePreference').value = config.DefaultSubtitleLanguagePreference !== undefined && config.DefaultSubtitleLanguagePreference !== null
+                            ? config.DefaultSubtitleLanguagePreference
+                            : 'chi';
                         Dashboard.hideLoadingMsg();
                         loadStatus(page);
                         loadLinks(page);
@@ -375,6 +414,8 @@
                         config.AllowRemoteShareAccess = pageEl.querySelector('#AllowRemoteShareAccess').checked;
                         config.ShareUsername = (pageEl.querySelector('#ShareUsername').value || '').trim() || 'jellyfin-shareplay';
                         config.ExcludedCreatorUsernames = (pageEl.querySelector('#ExcludedCreatorUsernames').value || '').trim();
+                        config.DefaultSubtitleMode = pageEl.querySelector('#DefaultSubtitleMode').value || 'Always';
+                        config.DefaultSubtitleLanguagePreference = (pageEl.querySelector('#DefaultSubtitleLanguagePreference').value || '').trim();
 
                         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                             Dashboard.processPluginConfigurationUpdateResult(result);

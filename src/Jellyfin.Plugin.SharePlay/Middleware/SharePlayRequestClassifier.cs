@@ -123,7 +123,13 @@ public enum SharePlayRequestCategory
     /// TV show Next Up listing (<c>GET /Shows/NextUp</c>).
     /// Restricted to Series-scoped grants with matching <c>seriesId</c>.
     /// </summary>
-    ShowNextUpRead = 21
+    ShowNextUpRead = 21,
+
+    /// <summary>
+    /// Sanitized read-only encoding subtitle configuration (<c>GET/HEAD /System/Configuration/encoding</c>).
+    /// Exposes only safe subtitle playback flags (such as <c>EnableFallbackFont</c>) without server paths.
+    /// </summary>
+    EncodingSubtitleConfigRead = 22
 }
 
 /// <summary>
@@ -271,6 +277,12 @@ public static partial class SharePlayRequestClassifier
         if (IsSystemBootstrapPath(path))
         {
             return new SharePlayRequestClassification(SharePlayRequestCategory.SystemBootstrapRead);
+        }
+
+        // 8b. Sanitized encoding subtitle configuration required by Jellyfin Web ASS/SSA renderer
+        if (path.Equals("/System/Configuration/encoding", StringComparison.OrdinalIgnoreCase))
+        {
+            return new SharePlayRequestClassification(SharePlayRequestCategory.EncodingSubtitleConfigRead);
         }
 
         // 9. Self user profile and user avatar
