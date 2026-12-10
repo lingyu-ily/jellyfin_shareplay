@@ -365,26 +365,31 @@ public sealed class CreateShareLinkRequest
     /// <summary>
     /// Gets or sets the target Jellyfin item ID.
     /// </summary>
+    [JsonPropertyName("itemId")]
     public Guid ItemId { get; set; }
 
     /// <summary>
     /// Gets or sets the requested lifetime in hours. Defaults to plugin configuration when omitted.
     /// </summary>
+    [JsonPropertyName("expirationHours")]
     public double? ExpirationHours { get; set; }
 
     /// <summary>
     /// Gets or sets an optional access password.
     /// </summary>
+    [JsonPropertyName("password")]
     public string? Password { get; set; }
 
     /// <summary>
     /// Gets or sets an optional maximum view count.
     /// </summary>
+    [JsonPropertyName("maxViews")]
     public int? MaxViews { get; set; }
 
     /// <summary>
     /// Gets or sets an optional creator note.
     /// </summary>
+    [JsonPropertyName("note")]
     public string? Note { get; set; }
 }
 

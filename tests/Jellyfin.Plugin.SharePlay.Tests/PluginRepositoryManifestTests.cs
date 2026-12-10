@@ -76,12 +76,16 @@ public sealed class PluginRepositoryManifestTests
         Assert.Equal("General", pkg.Category);
         Assert.NotEmpty(pkg.Versions);
 
+        var metaPath = Path.Combine(repoRoot, "src", "Jellyfin.Plugin.SharePlay", "meta.json");
+        using var metaDoc = JsonDocument.Parse(File.ReadAllText(metaPath));
+        var expectedVersion = metaDoc.RootElement.GetProperty("version").GetString();
+
         var latest = pkg.Versions[0];
-        Assert.Equal("1.0.0.0", latest.Version);
+        Assert.Equal(expectedVersion, latest.Version);
         Assert.True(Version.TryParse(latest.TargetAbi, out var parsedAbi));
         Assert.True(new Version(12, 4, 0, 0) >= parsedAbi);
         Assert.Equal(
-            "https://raw.githubusercontent.com/lingyu-ily/jellyfin_shareplay/main/releases/jellyfin-shareplay_1.0.0.0.zip",
+            $"https://raw.githubusercontent.com/lingyu-ily/jellyfin_shareplay/main/releases/jellyfin-shareplay_{expectedVersion}.zip",
             latest.SourceUrl);
         Assert.False(string.IsNullOrWhiteSpace(latest.Checksum));
         Assert.Equal(32, latest.Checksum.Length);

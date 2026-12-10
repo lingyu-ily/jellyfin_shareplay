@@ -8,6 +8,14 @@
         "category":  "General",
         "versions":  [
                          {
+                             "version":  "1.0.1.0",
+                             "changelog":  "Fix camelCase JSON serialization of ShareLinkDto under Jellyfin PascalCase serializer so link creation and admin table display all fields properly.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://raw.githubusercontent.com/lingyu-ily/jellyfin_shareplay/main/releases/jellyfin-shareplay_1.0.1.0.zip",
+                             "checksum":  "e5321db6dafa3dad3d3caadc9c327cd2",
+                             "timestamp":  "2026-12-10T12:43:44Z"
+                         },
+                         {
                              "version":  "1.0.0.0",
                              "changelog":  "Initial release of SharePlay plugin for Jellyfin 12.4.",
                              "targetAbi":  "12.4.0.0",

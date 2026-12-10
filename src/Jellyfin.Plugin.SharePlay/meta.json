@@ -1,6 +1,6 @@
 {
   "category": "General",
-  "changelog": "Initial release of SharePlay plugin for Jellyfin 12.4 with time-limited video share links, native Jellyfin item playback, password protection, view limits, and Open Graph previews.",
+  "changelog": "Fix camelCase JSON serialization of ShareLinkDto under Jellyfin's PascalCase ASP.NET Core serializer so link creation and admin table display all fields properly.",
   "description": "Create time-limited share links so recipients can watch a specific video directly on Jellyfin's native item page without needing an account, with optional password protection, view count limits, and strict item-level isolation.",
   "guid": "d8e4a7c2-5b1f-4e93-a6c4-9f2b7e1d3a85",
   "name": "SharePlay",
@@ -8,7 +8,7 @@
   "owner": "lingyu-ily",
   "targetAbi": "12.4.0.0",
   "timestamp": "2026-12-10T00:00:00Z",
-  "version": "1.0.0.0",
+  "version": "1.0.1.0",
   "status": "Active",
   "autoUpdate": false,
   "assemblies": [

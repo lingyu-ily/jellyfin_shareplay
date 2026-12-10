@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Jellyfin.Plugin.SharePlay.Models;
 
 namespace Jellyfin.Plugin.SharePlay.Api;
@@ -10,6 +11,7 @@ public sealed class RedeemShareRequest
     /// <summary>
     /// Gets or sets the optional access password entered by the viewer.
     /// </summary>
+    [JsonPropertyName("password")]
     public string? Password { get; set; }
 }
 
@@ -21,82 +23,99 @@ public sealed class ExtendShareLinkRequest
     /// <summary>
     /// Gets or sets the number of hours to add to the link's expiration time.
     /// </summary>
+    [JsonPropertyName("addHours")]
     public double AddHours { get; set; } = 24;
 }
 
 /// <summary>
 /// Public/admin representation of a share link returned to the UI.
+/// Explicit camelCase <see cref="JsonPropertyNameAttribute"/> attributes ensure compatibility
+/// with Jellyfin's PascalCase ASP.NET Core JSON serializer policy.
 /// </summary>
 public sealed class ShareLinkDto
 {
     /// <summary>
     /// Gets or sets the link ID.
     /// </summary>
+    [JsonPropertyName("id")]
     public Guid Id { get; set; }
 
     /// <summary>
     /// Gets or sets the short share code.
     /// </summary>
+    [JsonPropertyName("code")]
     public string Code { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the full share URL.
     /// </summary>
+    [JsonPropertyName("shareUrl")]
     public string ShareUrl { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the target Jellyfin item ID.
     /// </summary>
+    [JsonPropertyName("itemId")]
     public Guid ItemId { get; set; }
 
     /// <summary>
     /// Gets or sets the display title of the shared video.
     /// </summary>
+    [JsonPropertyName("displayTitle")]
     public string DisplayTitle { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the item kind (Movie, Episode, Video, MusicVideo).
     /// </summary>
+    [JsonPropertyName("itemType")]
     public string ItemType { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the creator's username.
     /// </summary>
+    [JsonPropertyName("createdByUsername")]
     public string CreatedByUsername { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the UTC creation timestamp.
     /// </summary>
+    [JsonPropertyName("createdAtUtc")]
     public DateTime CreatedAtUtc { get; set; }
 
     /// <summary>
     /// Gets or sets the UTC expiration timestamp.
     /// </summary>
+    [JsonPropertyName("expiresAtUtc")]
     public DateTime ExpiresAtUtc { get; set; }
 
     /// <summary>
     /// Gets or sets the computed status string.
     /// </summary>
+    [JsonPropertyName("status")]
     public string Status { get; set; } = nameof(ShareLinkStatus.Active);
 
     /// <summary>
     /// Gets or sets a value indicating whether the link is password-protected.
     /// </summary>
+    [JsonPropertyName("hasPassword")]
     public bool HasPassword { get; set; }
 
     /// <summary>
     /// Gets or sets the optional maximum view count.
     /// </summary>
+    [JsonPropertyName("maxViews")]
     public int? MaxViews { get; set; }
 
     /// <summary>
     /// Gets or sets the recorded view count.
     /// </summary>
+    [JsonPropertyName("currentViews")]
     public int CurrentViews { get; set; }
 
     /// <summary>
     /// Gets or sets the optional note.
     /// </summary>
+    [JsonPropertyName("note")]
     public string? Note { get; set; }
 
     /// <summary>

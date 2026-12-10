@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Jellyfin.Plugin.SharePlay.Api;
 using Jellyfin.Plugin.SharePlay.Configuration;
 using Jellyfin.Plugin.SharePlay.Models;
@@ -109,6 +110,46 @@ public sealed class SharePlayControllerTests
 
         Assert.Equal(StatusCodes.Status410Gone, content.StatusCode);
         Assert.Contains("\"state\":\"expired\"", content.Content);
+    }
+
+    [Fact]
+    public void ShareLinkDto_SerializesCamelCaseUnderJellyfinPascalCaseJsonPolicy()
+    {
+        var dto = new ShareLinkDto
+        {
+            Id = Guid.NewGuid(),
+            Code = "AbCdEf123456",
+            ShareUrl = "https://media.example.com/SharePlay/s/AbCdEf123456",
+            ItemId = Guid.NewGuid(),
+            DisplayTitle = "Spirited Away",
+            ItemType = "Movie",
+            CreatedByUsername = "admin",
+            CreatedAtUtc = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc),
+            ExpiresAtUtc = new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc),
+            Status = "Active",
+            HasPassword = true,
+            MaxViews = 5,
+            CurrentViews = 2,
+            Note = "For Alice"
+        };
+
+        // Simulate Jellyfin's ASP.NET Core JSON options (PropertyNamingPolicy = null / PascalCase)
+        var jellyfinOptions = new JsonSerializerOptions { PropertyNamingPolicy = null };
+        var json = JsonSerializer.Serialize(dto, jellyfinOptions);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        Assert.Equal("AbCdEf123456", root.GetProperty("code").GetString());
+        Assert.Equal("https://media.example.com/SharePlay/s/AbCdEf123456", root.GetProperty("shareUrl").GetString());
+        Assert.Equal("Spirited Away", root.GetProperty("displayTitle").GetString());
+        Assert.Equal("admin", root.GetProperty("createdByUsername").GetString());
+        Assert.Equal("Active", root.GetProperty("status").GetString());
+        Assert.True(root.GetProperty("hasPassword").GetBoolean());
+        Assert.Equal(5, root.GetProperty("maxViews").GetInt32());
+        Assert.Equal(2, root.GetProperty("currentViews").GetInt32());
+        Assert.Equal("For Alice", root.GetProperty("note").GetString());
+        Assert.True(root.TryGetProperty("id", out _));
+        Assert.True(root.TryGetProperty("expiresAtUtc", out _));
     }
 
     private static SharePlayController CreateController(
