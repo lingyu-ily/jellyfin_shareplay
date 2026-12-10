@@ -3,6 +3,28 @@ using System.Text.Json.Serialization;
 namespace Jellyfin.Plugin.SharePlay.Models;
 
 /// <summary>
+/// Scope granularity of a SharePlay link or viewer grant.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ShareScopeKind
+{
+    /// <summary>
+    /// Authorizes playback of a single video item (Movie, Episode, Video, MusicVideo).
+    /// </summary>
+    SingleItem = 0,
+
+    /// <summary>
+    /// Authorizes browsing and playback of all episodes belonging to a single TV Season.
+    /// </summary>
+    Season = 1,
+
+    /// <summary>
+    /// Authorizes browsing and playback of all seasons and episodes belonging to a TV Series.
+    /// </summary>
+    Series = 2
+}
+
+/// <summary>
 /// Computed lifecycle state of a share link.
 /// </summary>
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -116,17 +138,22 @@ public sealed class ShareLinkRecord
     public string ItemName { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the Jellyfin item kind name (e.g. Movie, Episode, Video).
+    /// Gets or sets the Jellyfin item kind name (e.g. Movie, Episode, Video, MusicVideo, Season, Series).
     /// </summary>
     public string ItemType { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the optional parent series name for episodes.
+    /// Gets or sets the authorization scope granularity of this share link.
+    /// </summary>
+    public ShareScopeKind ScopeKind { get; set; } = ShareScopeKind.SingleItem;
+
+    /// <summary>
+    /// Gets or sets the optional parent series name for episodes and seasons.
     /// </summary>
     public string? SeriesName { get; set; }
 
     /// <summary>
-    /// Gets or sets the optional season number for episodes.
+    /// Gets or sets the optional season number for episodes and seasons.
     /// </summary>
     public int? SeasonNumber { get; set; }
 
@@ -225,6 +252,29 @@ public sealed class ShareLinkRecord
     }
 
     /// <summary>
+    /// Resolves the effective scope kind, falling back to <see cref="ItemType"/> when needed.
+    /// </summary>
+    public ShareScopeKind GetEffectiveScopeKind()
+    {
+        if (ScopeKind != ShareScopeKind.SingleItem)
+        {
+            return ScopeKind;
+        }
+
+        if (ItemType.Equals("Series", StringComparison.OrdinalIgnoreCase))
+        {
+            return ShareScopeKind.Series;
+        }
+
+        if (ItemType.Equals("Season", StringComparison.OrdinalIgnoreCase))
+        {
+            return ShareScopeKind.Season;
+        }
+
+        return ShareScopeKind.SingleItem;
+    }
+
+    /// <summary>
     /// Formats a human-readable display title including series/episode coordinates when applicable.
     /// </summary>
     [JsonIgnore]
@@ -283,9 +333,14 @@ public sealed class ShareGrantRecord
     public string GrantCookieSecret { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the single playable item ID authorized by this grant.
+    /// Gets or sets the root Jellyfin item ID authorized by this grant (video, season, or series).
     /// </summary>
     public Guid AllowedItemId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the scope granularity authorized by this grant.
+    /// </summary>
+    public ShareScopeKind ScopeKind { get; set; } = ShareScopeKind.SingleItem;
 
     /// <summary>
     /// Gets or sets the cached display title for the active playback banner.
@@ -414,8 +469,241 @@ public sealed record ShareUserIdentity(
     string Username);
 
 /// <summary>
+/// Resolved authorization scope evaluated for a SharePlay link or active viewer grant.
+/// </summary>
+public sealed class ResolvedShareScope
+{
+    /// <summary>
+    /// Gets the scope granularity.
+    /// </summary>
+    public ShareScopeKind ScopeKind { get; init; } = ShareScopeKind.SingleItem;
+
+    /// <summary>
+    /// Gets the root shared item ID (single video, season, or series).
+    /// </summary>
+    public Guid RootItemId { get; init; }
+
+    /// <summary>
+    /// Gets the associated series ID for Series, Season, or Episode shares.
+    /// </summary>
+    public Guid? SeriesId { get; init; }
+
+    /// <summary>
+    /// Gets the season index number for Season shares.
+    /// </summary>
+    public int? SeasonNumber { get; init; }
+
+    /// <summary>
+    /// Gets the set of item IDs authorized for playback and media streaming.
+    /// </summary>
+    public IReadOnlySet<Guid> PlayableItemIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
+    /// Gets the set of container item IDs (Series and/or Seasons) authorized for children listing.
+    /// </summary>
+    public IReadOnlySet<Guid> ContainerItemIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
+    /// Gets the set of item IDs authorized for details page navigation in Jellyfin Web.
+    /// </summary>
+    public IReadOnlySet<Guid> NavigationItemIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
+    /// Gets the set of item IDs authorized for read-only metadata reads.
+    /// </summary>
+    public IReadOnlySet<Guid> MetadataItemIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
+    /// Gets the set of item IDs authorized for read-only image reads (including cast/crew people).
+    /// </summary>
+    public IReadOnlySet<Guid> ImageItemIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
+    /// Gets the number of seasons included in this scope (for Series shares).
+    /// </summary>
+    public int SeasonCount { get; init; }
+
+    /// <summary>
+    /// Gets the number of playable episodes included in this scope (for Series/Season shares).
+    /// </summary>
+    public int EpisodeCount { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the underlying root item currently exists and is shareable.
+    /// </summary>
+    public bool IsAvailable { get; init; } = true;
+
+    /// <summary>
+    /// Determines whether the supplied item ID is permitted for playback or streaming.
+    /// </summary>
+    public bool AllowsPlayback(Guid itemId)
+    {
+        return IsAvailable && itemId != Guid.Empty && PlayableItemIds.Contains(itemId);
+    }
+
+    /// <summary>
+    /// Determines whether the supplied item ID is permitted for read-only metadata display.
+    /// </summary>
+    public bool AllowsMetadata(Guid itemId)
+    {
+        return IsAvailable
+               && itemId != Guid.Empty
+               && (MetadataItemIds.Contains(itemId) || PlayableItemIds.Contains(itemId));
+    }
+
+    /// <summary>
+    /// Determines whether the supplied item ID is permitted for read-only image display.
+    /// </summary>
+    public bool AllowsImage(Guid itemId)
+    {
+        return IsAvailable
+               && itemId != Guid.Empty
+               && (ImageItemIds.Contains(itemId) || MetadataItemIds.Contains(itemId) || PlayableItemIds.Contains(itemId));
+    }
+
+    /// <summary>
+    /// Determines whether the supplied container ID (Series or Season) is permitted for children listing.
+    /// </summary>
+    public bool AllowsBrowseContainer(Guid containerId)
+    {
+        return IsAvailable
+               && ScopeKind != ShareScopeKind.SingleItem
+               && containerId != Guid.Empty
+               && ContainerItemIds.Contains(containerId);
+    }
+
+    /// <summary>
+    /// Determines whether <c>GET /Shows/{seriesId}/Seasons</c> is permitted.
+    /// </summary>
+    public bool AllowsShowSeasons(Guid seriesId)
+    {
+        return IsAvailable
+               && ScopeKind == ShareScopeKind.Series
+               && seriesId != Guid.Empty
+               && seriesId == RootItemId;
+    }
+
+    /// <summary>
+    /// Determines whether <c>GET /Shows/{seriesId}/Episodes</c> with the supplied query parameters is permitted.
+    /// </summary>
+    public bool AllowsShowEpisodes(Guid seriesId, Guid? seasonId, int? seasonNumber)
+    {
+        if (!IsAvailable || seriesId == Guid.Empty)
+        {
+            return false;
+        }
+
+        if (ScopeKind == ShareScopeKind.Series)
+        {
+            if (seriesId != RootItemId)
+            {
+                return false;
+            }
+
+            // Jellyfin's TvShowsController ignores route seriesId when seasonId is supplied,
+            // so seasonId must also belong to this shared Series.
+            return !seasonId.HasValue || ContainerItemIds.Contains(seasonId.Value);
+        }
+
+        if (ScopeKind == ShareScopeKind.Season)
+        {
+            if (!SeriesId.HasValue || seriesId != SeriesId.Value)
+            {
+                return false;
+            }
+
+            if (seasonId.HasValue)
+            {
+                return seasonId.Value == RootItemId;
+            }
+
+            return seasonNumber.HasValue
+                   && SeasonNumber.HasValue
+                   && seasonNumber.Value == SeasonNumber.Value;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Determines whether <c>GET /Shows/NextUp</c> with the supplied query parameters is permitted.
+    /// </summary>
+    public bool AllowsShowNextUp(Guid? seriesId, Guid? parentId)
+    {
+        if (!IsAvailable
+            || ScopeKind != ShareScopeKind.Series
+            || !seriesId.HasValue
+            || seriesId.Value != RootItemId)
+        {
+            return false;
+        }
+
+        return !parentId.HasValue
+               || parentId.Value == Guid.Empty
+               || ContainerItemIds.Contains(parentId.Value);
+    }
+
+    /// <summary>
+    /// Builds a <see cref="ResolvedShareScope"/> directly from a single-item <see cref="ShareGrantRecord"/>.
+    /// </summary>
+    public static ResolvedShareScope FromSingleItemGrant(ShareGrantRecord grant)
+    {
+        var playable = grant.AllowedItemId != Guid.Empty
+            ? new HashSet<Guid> { grant.AllowedItemId }
+            : new HashSet<Guid>();
+
+        var metadata = new HashSet<Guid>(grant.AllowedMetadataItemIds);
+        if (grant.AllowedItemId != Guid.Empty)
+        {
+            metadata.Add(grant.AllowedItemId);
+        }
+
+        var images = new HashSet<Guid>(grant.AllowedImageItemIds);
+        images.UnionWith(metadata);
+
+        var navigation = grant.AllowedItemId != Guid.Empty
+            ? new HashSet<Guid> { grant.AllowedItemId }
+            : new HashSet<Guid>();
+
+        return new ResolvedShareScope
+        {
+            ScopeKind = ShareScopeKind.SingleItem,
+            RootItemId = grant.AllowedItemId,
+            PlayableItemIds = playable,
+            NavigationItemIds = navigation,
+            MetadataItemIds = metadata,
+            ImageItemIds = images,
+            IsAvailable = grant.AllowedItemId != Guid.Empty
+        };
+    }
+
+    /// <summary>
+    /// Creates an empty unavailable scope that denies all item access.
+    /// </summary>
+    public static ResolvedShareScope Unavailable(ShareScopeKind scopeKind, Guid rootItemId)
+    {
+        return new ResolvedShareScope
+        {
+            ScopeKind = scopeKind,
+            RootItemId = rootItemId,
+            IsAvailable = false
+        };
+    }
+}
+
+/// <summary>
 /// Resolved active grant returned to the access guard middleware on each request.
 /// </summary>
 public sealed record ActiveShareGrantContext(
     ShareGrantRecord Grant,
-    ShareLinkRecord Link);
+    ShareLinkRecord Link,
+    ResolvedShareScope? Scope = null)
+{
+    /// <summary>
+    /// Gets the resolved scope, falling back to single-item grant fields when no explicit scope was supplied.
+    /// </summary>
+    public ResolvedShareScope GetEffectiveScope()
+    {
+        return Scope ?? ResolvedShareScope.FromSingleItemGrant(Grant);
+    }
+}

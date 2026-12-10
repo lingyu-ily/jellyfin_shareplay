@@ -65,19 +65,19 @@ public enum SharePlayRequestCategory
 
     /// <summary>
     /// Playback info, video stream, HLS playlist/segment, subtitle, attachment, trickplay, or media segments.
-    /// Strictly restricted to <c>grant.AllowedItemId</c>.
+    /// Strictly restricted to playable items inside the grant's authorized scope.
     /// </summary>
     ItemPlaybackOrStream = 11,
 
     /// <summary>
-    /// Read-only item metadata (<c>GET /Items/{id}</c> or <c>GET /Users/{uid}/Items/{id}</c>).
-    /// Restricted to <c>grant.AllowedMetadataItemIds</c>.
+    /// Read-only item metadata (<c>GET /Items/{id}</c>, <c>GET /Users/{uid}/Items/{id}</c>, or <c>?Ids=...</c>).
+    /// Restricted to items in the grant's allowed metadata scope.
     /// </summary>
     ItemMetadataRead = 12,
 
     /// <summary>
     /// Read-only item image (<c>GET/HEAD /Items/{id}/Images*</c>).
-    /// Restricted to <c>grant.AllowedImageItemIds</c>.
+    /// Restricted to items and cast/crew people in the grant's allowed image scope.
     /// </summary>
     ItemImageRead = 13,
 
@@ -99,7 +99,31 @@ public enum SharePlayRequestCategory
     /// <summary>
     /// Theme media endpoint returning an empty AllThemeMediaResult JSON object.
     /// </summary>
-    EmptyThemeMediaResult = 17
+    EmptyThemeMediaResult = 17,
+
+    /// <summary>
+    /// Container children listing (<c>GET /Items?ParentId=...</c> or <c>GET /Users/{uid}/Items?ParentId=...</c>).
+    /// Restricted to authorized Series/Season containers.
+    /// </summary>
+    ItemChildrenRead = 18,
+
+    /// <summary>
+    /// TV series seasons listing (<c>GET /Shows/{seriesId}/Seasons</c>).
+    /// Restricted to Series-scoped grants.
+    /// </summary>
+    ShowSeasonsRead = 19,
+
+    /// <summary>
+    /// TV show episodes listing (<c>GET /Shows/{seriesId}/Episodes</c>).
+    /// Restricted to authorized Series/Season scopes with strict <c>seasonId</c>/<c>season</c> validation.
+    /// </summary>
+    ShowEpisodesRead = 20,
+
+    /// <summary>
+    /// TV show Next Up listing (<c>GET /Shows/NextUp</c>).
+    /// Restricted to Series-scoped grants with matching <c>seriesId</c>.
+    /// </summary>
+    ShowNextUpRead = 21
 }
 
 /// <summary>
@@ -108,7 +132,12 @@ public enum SharePlayRequestCategory
 public sealed record SharePlayRequestClassification(
     SharePlayRequestCategory Category,
     Guid? ItemId = null,
-    Guid? RouteUserId = null);
+    Guid? RouteUserId = null,
+    IReadOnlyList<Guid>? ItemIds = null,
+    Guid? QueryUserId = null,
+    Guid? ParentId = null,
+    Guid? SeasonId = null,
+    int? SeasonNumber = null);
 
 /// <summary>
 /// Pure path, method, and query classifier for SharePlay middleware.
@@ -317,41 +346,155 @@ public static partial class SharePlayRequestClassifier
             return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyArrayResult);
         }
 
-        // 15. QueryResult-typed collections / similar / views / episodes / seasons / next up / resume -> empty QueryResult
+        // 15. TV Show endpoints (Seasons, Episodes, NextUp) -> evaluated strictly against Series/Season scope
+        var showSeasonsMatch = ShowSeasonsRouteRegex().Match(path);
+        if (showSeasonsMatch.Success)
+        {
+            var seriesId = TryParseGuid(showSeasonsMatch.Groups["id"].Value);
+            if (!TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            return seriesId.HasValue
+                ? new SharePlayRequestClassification(
+                    SharePlayRequestCategory.ShowSeasonsRead,
+                    ItemId: seriesId,
+                    QueryUserId: queryUserId)
+                : new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+        }
+
+        var showEpisodesMatch = ShowEpisodesRouteRegex().Match(path);
+        if (showEpisodesMatch.Success)
+        {
+            var seriesId = TryParseGuid(showEpisodesMatch.Groups["id"].Value);
+            if (!seriesId.HasValue
+                || !TryExtractOptionalQueryGuid(query, "userId", out var queryUserId)
+                || !TryExtractOptionalQueryGuid(query, "seasonId", out var seasonId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            if (!TryExtractOptionalQueryInt(query, "season", out var seasonNumber))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.ShowEpisodesRead,
+                ItemId: seriesId,
+                QueryUserId: queryUserId,
+                SeasonId: seasonId,
+                SeasonNumber: seasonNumber);
+        }
+
+        if (ShowNextUpRouteRegex().IsMatch(path))
+        {
+            if (!TryExtractOptionalQueryGuid(query, "userId", out var queryUserId)
+                || !TryExtractOptionalQueryGuid(query, "seriesId", out var seriesId)
+                || !TryExtractOptionalQueryGuid(query, "parentId", out var parentId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+            }
+
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.ShowNextUpRead,
+                ItemId: seriesId,
+                QueryUserId: queryUserId,
+                ParentId: parentId);
+        }
+
+        // 16. QueryResult-typed collections / similar / views / resume -> empty QueryResult
         if (EmptyQueryResultRouteRegex().IsMatch(path))
         {
             return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
         }
 
-        // 16. Generic /Items or /Users/{uid}/Items list: allow ONLY if Ids query specifies a single GUID
+        // 17. Generic /Items or /Users/{uid}/Items list:
+        //     - Reject search queries or BoxSet/Playlist overrides that bypass ParentId in ItemsController
+        //     - Allow Ids=... (one or more valid GUIDs) as ItemMetadataRead
+        //     - Allow ParentId=... as ItemChildrenRead for authorized Series/Season containers
         var itemsCollectionMatch = ItemsCollectionRouteRegex().Match(path);
         if (itemsCollectionMatch.Success)
         {
             var routeUserId = TryParseGuid(itemsCollectionMatch.Groups["uid"].Value);
-            var singleRequestedId = TryExtractSingleIdsQueryGuid(query);
-            if (singleRequestedId.HasValue)
+            if (!TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
             {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            if (HasNonEmptyQueryValue(query, "searchTerm"))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+            }
+
+            if (TryGetQueryValue(query, "Ids", out var rawIds) && !string.IsNullOrWhiteSpace(rawIds))
+            {
+                if (HasBoxSetOrPlaylistIncludeItemType(query))
+                {
+                    return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+                }
+
+                var parsedIds = TryParseGuidList(rawIds);
+                if (parsedIds is null || parsedIds.Count == 0)
+                {
+                    return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+                }
+
+                if (!TryExtractOptionalQueryGuid(query, "parentId", out var parentIdWithIds))
+                {
+                    return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+                }
+
                 return new SharePlayRequestClassification(
                     SharePlayRequestCategory.ItemMetadataRead,
-                    ItemId: singleRequestedId,
-                    RouteUserId: routeUserId);
+                    ItemId: parsedIds.Count == 1 ? parsedIds[0] : null,
+                    RouteUserId: routeUserId,
+                    ItemIds: parsedIds,
+                    QueryUserId: queryUserId,
+                    ParentId: parentIdWithIds);
+            }
+
+            if (TryGetQueryValue(query, "ParentId", out var rawParentId) && !string.IsNullOrWhiteSpace(rawParentId))
+            {
+                if (HasDisallowedChildrenIncludeItemTypes(query))
+                {
+                    return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+                }
+
+                var parentId = TryParseGuid(rawParentId);
+                if (parentId.HasValue)
+                {
+                    return new SharePlayRequestClassification(
+                        SharePlayRequestCategory.ItemChildrenRead,
+                        ItemId: parentId,
+                        RouteUserId: routeUserId,
+                        QueryUserId: queryUserId,
+                        ParentId: parentId);
+                }
             }
 
             return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
         }
 
-        // 17. Single item metadata read: /Items/{id} or /Users/{uid}/Items/{id}
+        // 18. Single item metadata read: /Items/{id} or /Users/{uid}/Items/{id}
         var singleItemMatch = SingleItemRouteRegex().Match(path);
         if (singleItemMatch.Success)
         {
             var itemId = TryParseGuid(singleItemMatch.Groups["id"].Value);
             var routeUserId = TryParseGuid(singleItemMatch.Groups["uid"].Value);
+            if (!TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
             if (itemId.HasValue)
             {
                 return new SharePlayRequestClassification(
                     SharePlayRequestCategory.ItemMetadataRead,
                     ItemId: itemId,
-                    RouteUserId: routeUserId);
+                    RouteUserId: routeUserId,
+                    QueryUserId: queryUserId);
             }
         }
 
@@ -397,25 +540,136 @@ public static partial class SharePlayRequestClassifier
                || path.StartsWith("/FallbackFont/Fonts/", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static Guid? TryExtractSingleIdsQueryGuid(IQueryCollection? query)
+    private const int MaxBatchIdsCount = 200;
+
+    private static bool TryGetQueryValue(IQueryCollection? query, string key, out string value)
     {
-        if (query is null)
+        value = string.Empty;
+        if (query is null || query.Count == 0)
+        {
+            return false;
+        }
+
+        if (query.TryGetValue(key, out var direct))
+        {
+            value = direct.ToString().Trim();
+            return true;
+        }
+
+        foreach (var kvp in query)
+        {
+            if (string.Equals(kvp.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = kvp.Value.ToString().Trim();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasNonEmptyQueryValue(IQueryCollection? query, string key)
+    {
+        return TryGetQueryValue(query, key, out var value) && !string.IsNullOrWhiteSpace(value);
+    }
+
+    private static bool TryExtractOptionalQueryGuid(IQueryCollection? query, string key, out Guid? parsed)
+    {
+        parsed = null;
+        if (!TryGetQueryValue(query, key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
+
+        var guid = TryParseGuid(raw);
+        if (!guid.HasValue)
+        {
+            return false;
+        }
+
+        parsed = guid;
+        return true;
+    }
+
+    private static bool TryExtractOptionalQueryInt(IQueryCollection? query, string key, out int? parsed)
+    {
+        parsed = null;
+        if (!TryGetQueryValue(query, key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
+
+        if (!int.TryParse(raw, out var value))
+        {
+            return false;
+        }
+
+        parsed = value;
+        return true;
+    }
+
+    private static IReadOnlyList<Guid>? TryParseGuidList(string raw)
+    {
+        var parts = raw.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length == 0 || parts.Length > MaxBatchIdsCount)
         {
             return null;
         }
 
-        if (!query.TryGetValue("Ids", out var values) && !query.TryGetValue("ids", out values))
+        var result = new List<Guid>(parts.Length);
+        foreach (var part in parts)
         {
-            return null;
+            var guid = TryParseGuid(part);
+            if (!guid.HasValue)
+            {
+                return null;
+            }
+
+            result.Add(guid.Value);
         }
 
-        var raw = values.ToString().Trim();
-        if (string.IsNullOrEmpty(raw) || raw.Contains(',', StringComparison.Ordinal))
+        return result;
+    }
+
+    private static bool HasBoxSetOrPlaylistIncludeItemType(IQueryCollection? query)
+    {
+        if (!TryGetQueryValue(query, "IncludeItemTypes", out var raw) || string.IsNullOrWhiteSpace(raw))
         {
-            return null;
+            return false;
         }
 
-        return TryParseGuid(raw);
+        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (part.Equals("BoxSet", StringComparison.OrdinalIgnoreCase)
+                || part.Equals("Playlist", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasDisallowedChildrenIncludeItemTypes(IQueryCollection? query)
+    {
+        if (!TryGetQueryValue(query, "IncludeItemTypes", out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var allowed = part.Equals("Series", StringComparison.OrdinalIgnoreCase)
+                          || part.Equals("Season", StringComparison.OrdinalIgnoreCase)
+                          || part.Equals("Episode", StringComparison.OrdinalIgnoreCase)
+                          || part.Equals("Video", StringComparison.OrdinalIgnoreCase);
+            if (!allowed)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static Guid? TryParseGuid(string? value)
@@ -463,8 +717,17 @@ public static partial class SharePlayRequestClassifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EmptyArrayRouteRegex();
 
+    [GeneratedRegex(@"^/Shows/(?<id>[^/]+)/Seasons/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ShowSeasonsRouteRegex();
+
+    [GeneratedRegex(@"^/Shows/(?<id>[^/]+)/Episodes/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ShowEpisodesRouteRegex();
+
+    [GeneratedRegex(@"^/Shows/NextUp/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ShowNextUpRouteRegex();
+
     [GeneratedRegex(
-        @"^/(?:UserViews(?:/GroupingOptions)?|Users/[^/]+/Views|(?:Users/[^/]+/)?Items/[^/]+/(?:Similar|Intros|ThemeSongs|ThemeVideos)|(?:UserItems|Users/[^/]+/Items)/Resume|Shows/(?:NextUp|[^/]+/(?:Episodes|Seasons))|Items/Filters2?|Genres|Studios|Persons|MusicGenres|Artists)/?$",
+        @"^/(?:UserViews(?:/GroupingOptions)?|Users/[^/]+/Views|(?:Users/[^/]+/)?Items/[^/]+/(?:Similar|Intros|ThemeSongs|ThemeVideos)|(?:UserItems|Users/[^/]+/Items)/Resume|Shows/Upcoming|Items/Filters2?|Genres|Studios|Persons|MusicGenres|Artists)/?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EmptyQueryResultRouteRegex();
 

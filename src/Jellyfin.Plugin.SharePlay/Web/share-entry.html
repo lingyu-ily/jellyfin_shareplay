@@ -254,6 +254,8 @@
                         shareCode: data.shareCode || entry.code,
                         itemId: data.itemId,
                         itemName: data.itemName || entry.displayTitle || '',
+                        scopeKind: data.scopeKind || 'SingleItem',
+                        allowedNavigationItemIds: Array.isArray(data.allowedNavigationItemIds) ? data.allowedNavigationItemIds : [data.itemId],
                         expiresAtUtc: data.expiresAtUtc,
                         serverId: data.serverId,
                         shareUserId: data.shareUserId

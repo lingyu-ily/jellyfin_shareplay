@@ -20,9 +20,19 @@ public interface IShareLinkService
     bool CanUserCreateShareLinks(User? user);
 
     /// <summary>
-    /// Determines whether the specified Jellyfin item is a shareable playable video item.
+    /// Determines whether the specified Jellyfin item is shareable (playable video, season, or TV series).
     /// </summary>
     bool IsItemShareable(BaseItem? item);
+
+    /// <summary>
+    /// Determines the share scope granularity for the specified Jellyfin item.
+    /// </summary>
+    ShareScopeKind GetScopeKind(BaseItem item);
+
+    /// <summary>
+    /// Resolves the share scope summary for the specified Jellyfin item.
+    /// </summary>
+    ResolvedShareScope ResolveScopeForItem(BaseItem item);
 
     /// <summary>
     /// Creates a new time-limited share link for a video item.

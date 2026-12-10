@@ -13,6 +13,7 @@
     var VIEWER_BANNER_ID = 'jf-shareplay-viewer-banner';
     var EXPIRED_OVERLAY_ID = 'jf-shareplay-expired-overlay';
     var EXPIRED_HEADER = 'x-jellyfin-shareplay-expired';
+    var BLOCKED_HEADER = 'x-jellyfin-shareplay-blocked';
 
     var nativeFetch = window.fetch ? window.fetch.bind(window) : null;
     var capabilitiesCache = { key: null, data: null, inFlight: false };
@@ -130,6 +131,72 @@
         return hash.indexOf('/video') !== -1 || hash.indexOf('#!video') !== -1;
     }
 
+    function isQueueRoute(hashValue) {
+        var hash = (hashValue || window.location.hash || '').toLowerCase();
+        return hash.indexOf('/queue') !== -1 || hash.indexOf('#!queue') !== -1;
+    }
+
+    function getEffectiveScopeKind(session) {
+        if (!session || !session.scopeKind) {
+            return 'SingleItem';
+        }
+        var kind = String(session.scopeKind);
+        if (kind === 'Series' || kind === 'Season') {
+            return kind;
+        }
+        return 'SingleItem';
+    }
+
+    function isCollectionScope(session) {
+        var kind = getEffectiveScopeKind(session);
+        return kind === 'Series' || kind === 'Season';
+    }
+
+    function isAllowedNavigationItem(session, itemId) {
+        if (!session || !itemId) {
+            return false;
+        }
+        var normalizedTarget = normalizeId(itemId);
+        if (!normalizedTarget) {
+            return false;
+        }
+        if (session.itemId && normalizeId(session.itemId) === normalizedTarget) {
+            return true;
+        }
+        if (Array.isArray(session.allowedNavigationItemIds)) {
+            for (var i = 0; i < session.allowedNavigationItemIds.length; i++) {
+                if (normalizeId(session.allowedNavigationItemIds[i]) === normalizedTarget) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function buildRootDetailsHash(session) {
+        var serverId = (session && session.serverId) || cfg.serverId || '';
+        return '#/details?id=' + encodeURIComponent(session.itemId)
+            + (serverId ? '&serverId=' + encodeURIComponent(serverId) : '');
+    }
+
+    function applyViewerScopeClasses(session, onRoot) {
+        var root = document.documentElement;
+        var kind = getEffectiveScopeKind(session);
+        root.classList.toggle('jf-shareplay-scope-series', kind === 'Series');
+        root.classList.toggle('jf-shareplay-scope-season', kind === 'Season');
+        root.classList.toggle('jf-shareplay-on-root', !!onRoot);
+    }
+
+    function clearViewerModeClasses() {
+        document.documentElement.classList.remove(
+            'jf-shareplay-mode',
+            'jf-shareplay-in-player',
+            'jf-shareplay-scope-series',
+            'jf-shareplay-scope-season',
+            'jf-shareplay-on-root'
+        );
+    }
+
     function copyTextToClipboard(text) {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
             return navigator.clipboard.writeText(text).catch(function () {
@@ -232,7 +299,7 @@
         }
         clearSharePlayCredentials(true);
         activeViewerSession = null;
-        document.documentElement.classList.remove('jf-shareplay-mode', 'jf-shareplay-in-player');
+        clearViewerModeClasses();
         var banner = document.getElementById(VIEWER_BANNER_ID);
         if (banner && banner.parentNode) {
             banner.parentNode.removeChild(banner);
@@ -312,18 +379,25 @@
         var inPlayer = isVideoPlayerRoute();
         if (inPlayer) {
             document.documentElement.classList.add('jf-shareplay-in-player');
+            applyViewerScopeClasses(activeViewerSession, false);
             return;
         }
         document.documentElement.classList.remove('jf-shareplay-in-player');
 
-        var currentItemId = parseDetailsItemIdFromHash();
-        if (currentItemId && normalizeId(currentItemId) === normalizeId(activeViewerSession.itemId)) {
+        if (isCollectionScope(activeViewerSession) && isQueueRoute()) {
+            applyViewerScopeClasses(activeViewerSession, false);
             return;
         }
 
-        var serverId = activeViewerSession.serverId || cfg.serverId || '';
-        var targetHash = '#/details?id=' + encodeURIComponent(activeViewerSession.itemId)
-            + (serverId ? '&serverId=' + encodeURIComponent(serverId) : '');
+        var currentItemId = parseDetailsItemIdFromHash();
+        if (currentItemId && isAllowedNavigationItem(activeViewerSession, currentItemId)) {
+            var onRoot = normalizeId(currentItemId) === normalizeId(activeViewerSession.itemId);
+            applyViewerScopeClasses(activeViewerSession, onRoot);
+            return;
+        }
+
+        applyViewerScopeClasses(activeViewerSession, true);
+        var targetHash = buildRootDetailsHash(activeViewerSession);
         if (window.location.hash !== targetHash) {
             window.location.hash = targetHash;
         }
@@ -344,6 +418,16 @@
             var text = document.createElement('span');
             text.className = 'jf-sp-banner-text';
 
+            var rootBtn = document.createElement('button');
+            rootBtn.type = 'button';
+            rootBtn.className = 'jf-sp-root-btn';
+            rootBtn.style.display = 'none';
+            rootBtn.addEventListener('click', function () {
+                if (activeViewerSession && activeViewerSession.itemId) {
+                    window.location.hash = buildRootDetailsHash(activeViewerSession);
+                }
+            });
+
             var exitBtn = document.createElement('button');
             exitBtn.type = 'button';
             exitBtn.className = 'jf-sp-exit-btn';
@@ -352,8 +436,17 @@
 
             banner.appendChild(dot);
             banner.appendChild(text);
+            banner.appendChild(rootBtn);
             banner.appendChild(exitBtn);
             (document.body || document.documentElement).appendChild(banner);
+        }
+
+        var rootBtnEl = banner.querySelector('.jf-sp-root-btn');
+        if (rootBtnEl) {
+            var showRootBtn = isCollectionScope(activeViewerSession)
+                && !document.documentElement.classList.contains('jf-shareplay-on-root');
+            rootBtnEl.style.display = showRootBtn ? '' : 'none';
+            rootBtnEl.textContent = getEffectiveScopeKind(activeViewerSession) === 'Season' ? '返回本季' : '返回節目';
         }
 
         var textEl = banner.querySelector('.jf-sp-banner-text');
@@ -407,6 +500,10 @@
                     shareCode: status.shareCode,
                     itemId: status.itemId,
                     itemName: status.itemName,
+                    scopeKind: status.scopeKind || 'SingleItem',
+                    allowedNavigationItemIds: Array.isArray(status.allowedNavigationItemIds)
+                        ? status.allowedNavigationItemIds
+                        : [status.itemId],
                     expiresAtUtc: status.expiresAtUtc,
                     serverId: status.serverId || cfg.serverId,
                     shareUserId: status.shareUserId || cfg.shareUserId
@@ -430,6 +527,14 @@
                             && response.headers
                             && response.headers.get(EXPIRED_HEADER) === 'true') {
                             showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
+                        } else if (response && response.status === 403
+                            && response.headers
+                            && response.headers.get(BLOCKED_HEADER) === 'true'
+                            && activeViewerSession && activeViewerSession.itemId && !expiredHandled) {
+                            var curId = parseDetailsItemIdFromHash();
+                            if (curId && normalizeId(curId) !== normalizeId(activeViewerSession.itemId)) {
+                                window.location.hash = buildRootDetailsHash(activeViewerSession);
+                            }
                         }
                     } catch (_) {
                         // Ignore
@@ -448,6 +553,13 @@
                     try {
                         if (this.status === 401 && this.getResponseHeader(EXPIRED_HEADER) === 'true') {
                             showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
+                        } else if (this.status === 403
+                            && this.getResponseHeader(BLOCKED_HEADER) === 'true'
+                            && activeViewerSession && activeViewerSession.itemId && !expiredHandled) {
+                            var curId = parseDetailsItemIdFromHash();
+                            if (curId && normalizeId(curId) !== normalizeId(activeViewerSession.itemId)) {
+                                window.location.hash = buildRootDetailsHash(activeViewerSession);
+                            }
                         }
                     } catch (_) {
                         // Ignore
@@ -633,9 +745,21 @@
         title.className = 'jf-sp-modal-title';
         title.textContent = '建立限時分享連結';
 
+        var scopeKind = (initialItemInfo && initialItemInfo.scopeKind) || 'SingleItem';
+        var displayName = (initialItemInfo && (initialItemInfo.displayTitle || initialItemInfo.itemName)) || '此影片';
+        var scopeSummary = '';
+        if (scopeKind === 'Series') {
+            var sCount = Number(initialItemInfo && initialItemInfo.seasonCount) || 0;
+            var eCount = Number(initialItemInfo && initialItemInfo.episodeCount) || 0;
+            scopeSummary = '整部電視節目' + (sCount > 0 || eCount > 0 ? '（共 ' + sCount + ' 季・' + eCount + ' 集）' : '');
+        } else if (scopeKind === 'Season') {
+            var seasonEpCount = Number(initialItemInfo && initialItemInfo.episodeCount) || 0;
+            scopeSummary = '整季' + (seasonEpCount > 0 ? '（共 ' + seasonEpCount + ' 集）' : '');
+        }
+
         var subtitle = document.createElement('p');
         subtitle.className = 'jf-sp-modal-subtitle';
-        subtitle.textContent = (initialItemInfo && initialItemInfo.itemName) ? initialItemInfo.itemName : '此影片';
+        subtitle.textContent = scopeSummary ? (displayName + ' · ' + scopeSummary) : displayName;
 
         headerText.appendChild(title);
         headerText.appendChild(subtitle);
@@ -823,7 +947,9 @@
         existingSection.className = 'jf-sp-existing-section';
         var existingTitle = document.createElement('h3');
         existingTitle.className = 'jf-sp-existing-title';
-        existingTitle.textContent = '此影片的分享連結';
+        existingTitle.textContent = scopeKind === 'Series'
+            ? '此節目的分享連結'
+            : (scopeKind === 'Season' ? '此季的分享連結' : '此影片的分享連結');
         var existingList = document.createElement('div');
         existingList.className = 'jf-sp-link-list';
         existingSection.appendChild(existingTitle);
@@ -856,6 +982,13 @@
                 badge.className = 'jf-sp-status-tag ' + (isActive ? 'jf-sp-status-active' : 'jf-sp-status-inactive');
                 badge.textContent = isActive ? '啟用中' : (link.status === 'Revoked' ? '已撤銷' : (link.status === 'ViewLimitReached' ? '已達上限' : '已過期'));
                 top.appendChild(badge);
+
+                if (link.scopeKind === 'Series' || link.scopeKind === 'Season') {
+                    var scopeTag = document.createElement('span');
+                    scopeTag.className = 'jf-sp-status-tag jf-sp-status-scope';
+                    scopeTag.textContent = link.scopeKind === 'Series' ? '整部節目' : '整季';
+                    top.appendChild(scopeTag);
+                }
 
                 if (link.hasPassword) {
                     var pwdTag = document.createElement('span');
@@ -984,7 +1117,7 @@
     }
 
     function syncCreatorUi(entry) {
-        document.documentElement.classList.remove('jf-shareplay-mode', 'jf-shareplay-in-player');
+        clearViewerModeClasses();
 
         if (!entry || !entry.AccessToken || !entry.UserId || window.__JELLYFIN_GUEST_MODE__ === true) {
             removeDetailShareButton();

@@ -73,10 +73,106 @@ public sealed class SharePlayRequestClassifierTests
         Assert.Equal(SharePlayRequestCategory.EmptyQueryResult, result.Category);
     }
 
+    [Fact]
+    public void Classify_ItemsCollectionWithMultipleIdsQuery_ClassifiesAsItemMetadataRead()
+    {
+        var secondId = Guid.Parse("22222222-3333-4444-5555-666677778888");
+        var query = new QueryCollection(new Dictionary<string, StringValues>
+        {
+            ["Ids"] = $"{SampleItemId:N},{secondId:N}"
+        });
+
+        var result = SharePlayRequestClassifier.Classify("GET", $"/Users/{SampleUserId:N}/Items", query);
+        Assert.Equal(SharePlayRequestCategory.ItemMetadataRead, result.Category);
+        Assert.NotNull(result.ItemIds);
+        Assert.Equal(2, result.ItemIds!.Count);
+        Assert.Contains(SampleItemId, result.ItemIds);
+        Assert.Contains(secondId, result.ItemIds);
+    }
+
+    [Fact]
+    public void Classify_ItemsCollectionWithParentId_ClassifiesAsItemChildrenRead()
+    {
+        var query = new QueryCollection(new Dictionary<string, StringValues>
+        {
+            ["ParentId"] = SampleItemId.ToString("N"),
+            ["IncludeItemTypes"] = "Episode"
+        });
+
+        var result = SharePlayRequestClassifier.Classify("GET", $"/Users/{SampleUserId:N}/Items", query);
+        Assert.Equal(SharePlayRequestCategory.ItemChildrenRead, result.Category);
+        Assert.Equal(SampleItemId, result.ParentId);
+        Assert.Equal(SampleUserId, result.RouteUserId);
+    }
+
+    [Theory]
+    [InlineData("BoxSet", null)]
+    [InlineData("Playlist", null)]
+    [InlineData("Episode", "breaking")]
+    public void Classify_ItemsCollectionWithBoxSetPlaylistOrSearchTerm_DegradesToEmptyQueryResult(
+        string includeItemTypes,
+        string? searchTerm)
+    {
+        var dict = new Dictionary<string, StringValues>
+        {
+            ["ParentId"] = SampleItemId.ToString("N"),
+            ["IncludeItemTypes"] = includeItemTypes
+        };
+        if (searchTerm is not null)
+        {
+            dict["searchTerm"] = searchTerm;
+        }
+
+        var result = SharePlayRequestClassifier.Classify("GET", "/Items", new QueryCollection(dict));
+        Assert.Equal(SharePlayRequestCategory.EmptyQueryResult, result.Category);
+    }
+
+    [Fact]
+    public void Classify_ShowRoutes_ExtractSeriesSeasonAndUserIds()
+    {
+        var seasonId = Guid.Parse("22222222-3333-4444-5555-666677778888");
+
+        var seasonsResult = SharePlayRequestClassifier.Classify(
+            "GET",
+            $"/Shows/{SampleItemId:N}/Seasons",
+            new QueryCollection(new Dictionary<string, StringValues> { ["userId"] = SampleUserId.ToString("N") }));
+        Assert.Equal(SharePlayRequestCategory.ShowSeasonsRead, seasonsResult.Category);
+        Assert.Equal(SampleItemId, seasonsResult.ItemId);
+        Assert.Equal(SampleUserId, seasonsResult.QueryUserId);
+
+        var episodesResult = SharePlayRequestClassifier.Classify(
+            "GET",
+            $"/Shows/{SampleItemId:N}/Episodes",
+            new QueryCollection(new Dictionary<string, StringValues>
+            {
+                ["seasonId"] = seasonId.ToString("N"),
+                ["season"] = "1",
+                ["userId"] = SampleUserId.ToString("N")
+            }));
+        Assert.Equal(SharePlayRequestCategory.ShowEpisodesRead, episodesResult.Category);
+        Assert.Equal(SampleItemId, episodesResult.ItemId);
+        Assert.Equal(seasonId, episodesResult.SeasonId);
+        Assert.Equal(1, episodesResult.SeasonNumber);
+        Assert.Equal(SampleUserId, episodesResult.QueryUserId);
+
+        var badSeasonIdResult = SharePlayRequestClassifier.Classify(
+            "GET",
+            $"/Shows/{SampleItemId:N}/Episodes",
+            new QueryCollection(new Dictionary<string, StringValues> { ["seasonId"] = "not-a-guid" }));
+        Assert.Equal(SharePlayRequestCategory.Forbidden, badSeasonIdResult.Category);
+
+        var nextUpResult = SharePlayRequestClassifier.Classify(
+            "GET",
+            "/Shows/NextUp",
+            new QueryCollection(new Dictionary<string, StringValues> { ["SeriesId"] = SampleItemId.ToString("N") }));
+        Assert.Equal(SharePlayRequestCategory.ShowNextUpRead, nextUpResult.Category);
+        Assert.Equal(SampleItemId, nextUpResult.ItemId);
+    }
+
     [Theory]
     [InlineData("/UserViews", SharePlayRequestCategory.EmptyQueryResult)]
     [InlineData("/Items/11111111222233334444555566667777/Similar", SharePlayRequestCategory.EmptyQueryResult)]
-    [InlineData("/Shows/11111111222233334444555566667777/Episodes", SharePlayRequestCategory.EmptyQueryResult)]
+    [InlineData("/Shows/Upcoming", SharePlayRequestCategory.EmptyQueryResult)]
     [InlineData("/Items/Latest", SharePlayRequestCategory.EmptyArrayResult)]
     [InlineData("/Items/11111111222233334444555566667777/SpecialFeatures", SharePlayRequestCategory.EmptyArrayResult)]
     [InlineData("/Items/11111111222233334444555566667777/ThemeMedia", SharePlayRequestCategory.EmptyThemeMediaResult)]

@@ -153,6 +153,163 @@ public sealed class SharePlayAccessGuardMiddlewareTests
     }
 
     [Fact]
+    public async Task InvokeAsync_SingleItemGrant_ShowAndChildrenRoutesReturnEmptyQueryResult()
+    {
+        var grant = CreateActiveGrant();
+
+        foreach (var (path, query) in new[]
+        {
+            ($"/Shows/{SeriesId:N}/Seasons", ""),
+            ($"/Shows/{SeriesId:N}/Episodes", ""),
+            ("/Shows/NextUp", $"?SeriesId={SeriesId:N}"),
+            ($"/Users/{ShareUserId:N}/Items", $"?ParentId={SeriesId:N}")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext("GET", path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), grant);
+
+            Assert.False(nextCalled);
+            Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+            ctx.Response.Body.Seek(0, SeekOrigin.Begin);
+            var body = await new StreamReader(ctx.Response.Body).ReadToEndAsync(TestContext.Current.CancellationToken);
+            Assert.Contains("\"Items\":[]", body);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_SeriesGrant_AllowsInScopeBrowsingAndPlayback_BlocksCrossSeriesAndBypassVectors()
+    {
+        var season1Id = Guid.Parse("44444444-1111-1111-1111-111111111111");
+        var ep1Id = Guid.Parse("55555555-1111-1111-1111-111111111111");
+        var ep2Id = Guid.Parse("55555555-2222-2222-2222-222222222222");
+        var foreignSeriesId = Guid.Parse("77777777-1111-1111-1111-111111111111");
+        var foreignSeasonId = Guid.Parse("88888888-1111-1111-1111-111111111111");
+
+        var active = CreateSeriesGrant(SeriesId, season1Id, ep1Id, ep2Id, PersonId);
+
+        // Allowed: Seasons, Episodes (all & scoped season), NextUp, Children, Multi-ID, Playback, Cast image
+        foreach (var (method, path, query) in new[]
+        {
+            ("GET", $"/Shows/{SeriesId:N}/Seasons", $"?userId={ShareUserId:N}"),
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", $"?seasonId={season1Id:N}&userId={ShareUserId:N}"),
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", ""),
+            ("GET", "/Shows/NextUp", $"?SeriesId={SeriesId:N}&UserId={ShareUserId:N}"),
+            ("GET", $"/Users/{ShareUserId:N}/Items", $"?ParentId={SeriesId:N}&Recursive=true&IncludeItemTypes=Episode"),
+            ("GET", "/Items", $"?ParentId={season1Id:N}"),
+            ("GET", "/Items", $"?Ids={ep1Id:N},{ep2Id:N}"),
+            ("POST", $"/Items/{ep1Id:N}/PlaybackInfo", ""),
+            ("GET", $"/Videos/{ep2Id:N}/master.m3u8", ""),
+            ("GET", $"/Items/{PersonId:N}/Images/Primary", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), active);
+            Assert.True(nextCalled, $"Expected {method} {path}{query} to be allowed for Series grant");
+        }
+
+        // Blocked (403): Foreign seasonId bypass on allowed series, foreign series, mixed Ids, foreign video, download, folder playback
+        foreach (var (method, path, query) in new[]
+        {
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", $"?seasonId={foreignSeasonId:N}"),
+            ("GET", $"/Shows/{foreignSeriesId:N}/Seasons", ""),
+            ("GET", "/Items", $"?Ids={ep1Id:N},{OtherItemId:N}"),
+            ("GET", "/Items", $"?ParentId={foreignSeriesId:N}"),
+            ("GET", $"/Videos/{OtherItemId:N}/stream", ""),
+            ("POST", $"/Items/{SeriesId:N}/PlaybackInfo", ""),
+            ("GET", $"/Items/{ep1Id:N}/Download", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), active);
+            Assert.False(nextCalled, $"Expected {method} {path}{query} to be blocked for Series grant");
+            Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+        }
+
+        // BoxSet bypass on Items?ParentId=... and NextUp without SeriesId degrade safely to empty QueryResult
+        foreach (var (path, query) in new[]
+        {
+            ("/Items", $"?ParentId={SeriesId:N}&IncludeItemTypes=BoxSet"),
+            ("/Shows/NextUp", $"?SeriesId={foreignSeriesId:N}"),
+            ("/Shows/NextUp", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext("GET", path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), active);
+            Assert.False(nextCalled);
+            Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+            ctx.Response.Body.Seek(0, SeekOrigin.Begin);
+            var body = await new StreamReader(ctx.Response.Body).ReadToEndAsync(TestContext.Current.CancellationToken);
+            Assert.Contains("\"Items\":[]", body);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_SeasonGrant_RestrictsToSingleSeason_ProtectsOtherSeasonsAndParentBrowse()
+    {
+        var season1Id = Guid.Parse("44444444-1111-1111-1111-111111111111");
+        var season2Id = Guid.Parse("44444444-2222-2222-2222-222222222222");
+        var ep1Id = Guid.Parse("55555555-1111-1111-1111-111111111111");
+
+        var active = CreateSeasonGrant(SeriesId, season1Id, seasonNumber: 1, ep1Id, PersonId);
+
+        // Allowed: season1 episodes (by seasonId or season number), season1 children, ep1 playback, parent series read-only metadata/image
+        foreach (var (method, path, query) in new[]
+        {
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", $"?seasonId={season1Id:N}"),
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", "?season=1"),
+            ("GET", "/Items", $"?ParentId={season1Id:N}"),
+            ("GET", $"/Videos/{ep1Id:N}/master.m3u8", ""),
+            ("GET", $"/Users/{ShareUserId:N}/Items/{SeriesId:N}", ""),
+            ("GET", $"/Items/{SeriesId:N}/Images/Backdrop", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), active);
+            Assert.True(nextCalled, $"Expected {method} {path}{query} to be allowed for Season grant");
+        }
+
+        // Blocked (403): Season 2 episodes, Season 2 number, browsing parent Series children, playing Season/Series directly
+        foreach (var (method, path, query) in new[]
+        {
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", $"?seasonId={season2Id:N}"),
+            ("GET", $"/Shows/{SeriesId:N}/Episodes", "?season=2"),
+            ("GET", "/Items", $"?ParentId={SeriesId:N}"),
+            ("POST", $"/Items/{season1Id:N}/PlaybackInfo", ""),
+            ("GET", $"/Videos/{OtherItemId:N}/stream", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), active);
+            Assert.False(nextCalled, $"Expected {method} {path}{query} to be blocked for Season grant");
+            Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+        }
+
+        // Degraded to empty QueryResult: Shows/{series}/Seasons, Shows/NextUp, and unfiltered Shows/{series}/Episodes
+        foreach (var (path, query) in new[]
+        {
+            ($"/Shows/{SeriesId:N}/Seasons", ""),
+            ("/Shows/NextUp", $"?SeriesId={SeriesId:N}"),
+            ($"/Shows/{SeriesId:N}/Episodes", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext("GET", path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), active);
+            Assert.False(nextCalled);
+            Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+            ctx.Response.Body.Seek(0, SeekOrigin.Begin);
+            var body = await new StreamReader(ctx.Response.Body).ReadToEndAsync(TestContext.Current.CancellationToken);
+            Assert.Contains("\"Items\":[]", body);
+        }
+    }
+
+    [Fact]
     public async Task InvokeAsync_RealAuthenticatedUser_PassesThroughUntouched()
     {
         var nextCalled = false;
@@ -223,6 +380,99 @@ public sealed class SharePlayAccessGuardMiddlewareTests
             ExpiresAtUtc = link.ExpiresAtUtc
         };
         return new ActiveShareGrantContext(grant, link);
+    }
+
+    private static ActiveShareGrantContext CreateSeriesGrant(
+        Guid seriesId,
+        Guid season1Id,
+        Guid ep1Id,
+        Guid ep2Id,
+        Guid personId)
+    {
+        var link = new ShareLinkRecord
+        {
+            Id = Guid.NewGuid(),
+            Code = "SeriesCode12",
+            ItemId = seriesId,
+            ItemName = "Breaking Bad",
+            ItemType = "Series",
+            ScopeKind = ShareScopeKind.Series,
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+        };
+        var grant = new ShareGrantRecord
+        {
+            GrantId = Guid.NewGuid(),
+            ShareLinkId = link.Id,
+            ShareCode = link.Code,
+            AccessToken = "share-grant-token",
+            DeviceId = "shareplay-device-series",
+            AllowedItemId = seriesId,
+            ScopeKind = ShareScopeKind.Series,
+            ExpiresAtUtc = link.ExpiresAtUtc
+        };
+        var scope = new ResolvedShareScope
+        {
+            ScopeKind = ShareScopeKind.Series,
+            RootItemId = seriesId,
+            SeriesId = seriesId,
+            PlayableItemIds = new HashSet<Guid> { ep1Id, ep2Id },
+            ContainerItemIds = new HashSet<Guid> { seriesId, season1Id },
+            NavigationItemIds = new HashSet<Guid> { seriesId, season1Id, ep1Id, ep2Id },
+            MetadataItemIds = new HashSet<Guid> { seriesId, season1Id, ep1Id, ep2Id },
+            ImageItemIds = new HashSet<Guid> { seriesId, season1Id, ep1Id, ep2Id, personId },
+            SeasonCount = 1,
+            EpisodeCount = 2,
+            IsAvailable = true
+        };
+        return new ActiveShareGrantContext(grant, link, scope);
+    }
+
+    private static ActiveShareGrantContext CreateSeasonGrant(
+        Guid seriesId,
+        Guid seasonId,
+        int seasonNumber,
+        Guid ep1Id,
+        Guid personId)
+    {
+        var link = new ShareLinkRecord
+        {
+            Id = Guid.NewGuid(),
+            Code = "SeasonCode12",
+            ItemId = seasonId,
+            ItemName = "Season 1",
+            SeriesName = "Breaking Bad",
+            SeasonNumber = seasonNumber,
+            ItemType = "Season",
+            ScopeKind = ShareScopeKind.Season,
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+        };
+        var grant = new ShareGrantRecord
+        {
+            GrantId = Guid.NewGuid(),
+            ShareLinkId = link.Id,
+            ShareCode = link.Code,
+            AccessToken = "share-grant-token",
+            DeviceId = "shareplay-device-season",
+            AllowedItemId = seasonId,
+            ScopeKind = ShareScopeKind.Season,
+            ExpiresAtUtc = link.ExpiresAtUtc
+        };
+        var scope = new ResolvedShareScope
+        {
+            ScopeKind = ShareScopeKind.Season,
+            RootItemId = seasonId,
+            SeriesId = seriesId,
+            SeasonNumber = seasonNumber,
+            PlayableItemIds = new HashSet<Guid> { ep1Id },
+            ContainerItemIds = new HashSet<Guid> { seasonId },
+            NavigationItemIds = new HashSet<Guid> { seasonId, ep1Id },
+            MetadataItemIds = new HashSet<Guid> { seriesId, seasonId, ep1Id },
+            ImageItemIds = new HashSet<Guid> { seriesId, seasonId, ep1Id, personId },
+            SeasonCount = 1,
+            EpisodeCount = 1,
+            IsAvailable = true
+        };
+        return new ActiveShareGrantContext(grant, link, scope);
     }
 
     private static async Task InvokeAsync(

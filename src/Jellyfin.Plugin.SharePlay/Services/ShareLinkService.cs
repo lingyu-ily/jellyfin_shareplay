@@ -9,6 +9,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Jellyfin.Plugin.SharePlay.Services;
 
@@ -28,6 +29,7 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
     private readonly IShareAccountService _accountService;
     private readonly ISharePlayConfigurationProvider _configProvider;
     private readonly ILibraryManager _libraryManager;
+    private readonly IShareScopeResolver _scopeResolver;
     private readonly IPasswordRateLimiter _rateLimiter;
     private readonly ILogger<ShareLinkService> _logger;
     private readonly Func<DateTime> _utcNowProvider;
@@ -41,9 +43,10 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
         IShareAccountService accountService,
         ISharePlayConfigurationProvider configProvider,
         ILibraryManager libraryManager,
+        IShareScopeResolver scopeResolver,
         IPasswordRateLimiter rateLimiter,
         ILogger<ShareLinkService> logger)
-        : this(store, accountService, configProvider, libraryManager, rateLimiter, logger, () => DateTime.UtcNow)
+        : this(store, accountService, configProvider, libraryManager, scopeResolver, rateLimiter, logger, () => DateTime.UtcNow)
     {
     }
 
@@ -58,11 +61,36 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
         IPasswordRateLimiter rateLimiter,
         ILogger<ShareLinkService> logger,
         Func<DateTime> utcNowProvider)
+        : this(
+            store,
+            accountService,
+            configProvider,
+            libraryManager,
+            new ShareScopeResolver(libraryManager, null, NullLogger<ShareScopeResolver>.Instance, utcNowProvider),
+            rateLimiter,
+            logger,
+            utcNowProvider)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ShareLinkService"/> class with explicit scope resolver and clock (for unit tests).
+    /// </summary>
+    internal ShareLinkService(
+        IShareLinkStore store,
+        IShareAccountService accountService,
+        ISharePlayConfigurationProvider configProvider,
+        ILibraryManager libraryManager,
+        IShareScopeResolver scopeResolver,
+        IPasswordRateLimiter rateLimiter,
+        ILogger<ShareLinkService> logger,
+        Func<DateTime> utcNowProvider)
     {
         _store = store;
         _accountService = accountService;
         _configProvider = configProvider;
         _libraryManager = libraryManager;
+        _scopeResolver = scopeResolver;
         _rateLimiter = rateLimiter;
         _logger = logger;
         _utcNowProvider = utcNowProvider;
@@ -109,16 +137,43 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
     /// <inheritdoc />
     public bool IsItemShareable(BaseItem? item)
     {
-        if (item is null || item.IsFolder)
+        if (item is null)
         {
             return false;
         }
 
         var kind = item.GetBaseItemKind();
+        if (kind is BaseItemKind.Series or BaseItemKind.Season)
+        {
+            return true;
+        }
+
+        if (item.IsFolder)
+        {
+            return false;
+        }
+
         return kind is BaseItemKind.Movie
             or BaseItemKind.Episode
             or BaseItemKind.Video
             or BaseItemKind.MusicVideo;
+    }
+
+    /// <inheritdoc />
+    public ShareScopeKind GetScopeKind(BaseItem item)
+    {
+        return item.GetBaseItemKind() switch
+        {
+            BaseItemKind.Series => ShareScopeKind.Series,
+            BaseItemKind.Season => ShareScopeKind.Season,
+            _ => ShareScopeKind.SingleItem
+        };
+    }
+
+    /// <inheritdoc />
+    public ResolvedShareScope ResolveScopeForItem(BaseItem item)
+    {
+        return _scopeResolver.ResolveScopeForItem(item);
     }
 
     /// <inheritdoc />
@@ -147,7 +202,8 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
 
         if (!IsItemShareable(item))
         {
-            throw new InvalidOperationException("Only playable video items (Movie, Episode, Video, MusicVideo) can be shared.");
+            throw new InvalidOperationException(
+                "Only playable video items (Movie, Episode, Video, MusicVideo), Seasons, or TV Series can be shared.");
         }
 
         var config = _configProvider.Current;
@@ -191,7 +247,22 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
         }
 
         var code = GenerateUniqueCode();
-        var episode = item as Episode;
+        var scopeKind = GetScopeKind(item);
+        string? seriesName = null;
+        int? seasonNumber = null;
+        int? episodeNumber = null;
+
+        if (item is Episode episode)
+        {
+            seriesName = episode.SeriesName;
+            seasonNumber = episode.ParentIndexNumber;
+            episodeNumber = episode.IndexNumber;
+        }
+        else if (item is Season season)
+        {
+            seriesName = ResolveSeasonSeriesName(season);
+            seasonNumber = season.IndexNumber;
+        }
 
         var record = new ShareLinkRecord
         {
@@ -200,9 +271,10 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
             ItemId = item.Id,
             ItemName = item.Name ?? item.Id.ToString("N"),
             ItemType = item.GetBaseItemKind().ToString(),
-            SeriesName = episode?.SeriesName,
-            SeasonNumber = episode?.ParentIndexNumber,
-            EpisodeNumber = episode?.IndexNumber,
+            ScopeKind = scopeKind,
+            SeriesName = seriesName,
+            SeasonNumber = seasonNumber,
+            EpisodeNumber = episodeNumber,
             CreatedByUserId = creator.Id,
             CreatedByUsername = creator.Username ?? string.Empty,
             CreatedAtUtc = now,
@@ -282,7 +354,19 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
             return null;
         }
 
-        return _store.TryGetActiveGrantByToken(accessToken, _utcNowProvider());
+        var active = _store.TryGetActiveGrantByToken(accessToken, _utcNowProvider());
+        if (active is null)
+        {
+            return null;
+        }
+
+        var scope = _scopeResolver.ResolveScope(active.Link, active.Grant);
+        if (!scope.IsAvailable)
+        {
+            return null;
+        }
+
+        return active with { Scope = scope };
     }
 
     /// <inheritdoc />
@@ -412,7 +496,10 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
                 link.Code,
                 cancellationToken).ConfigureAwait(false);
 
-            var (metadataIds, imageIds) = BuildAllowedScopeIds(item);
+            var scopeKind = link.GetEffectiveScopeKind();
+            var (metadataIds, imageIds) = scopeKind == ShareScopeKind.SingleItem
+                ? BuildAllowedScopeIds(item)
+                : BuildCompactCollectionScopeIds(item);
             var grant = new ShareGrantRecord
             {
                 GrantId = grantId,
@@ -422,6 +509,7 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
                 DeviceId = deviceId,
                 GrantCookieSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
                 AllowedItemId = item.Id,
+                ScopeKind = scopeKind,
                 ItemDisplayTitle = link.DisplayTitle,
                 AllowedMetadataItemIds = metadataIds,
                 AllowedImageItemIds = imageIds,
@@ -668,6 +756,40 @@ public sealed class ShareLinkService : IShareLinkService, IDisposable
         }
 
         return (metadataIds.ToList(), imageIds.ToList());
+    }
+
+    private static (List<Guid> MetadataIds, List<Guid> ImageIds) BuildCompactCollectionScopeIds(BaseItem item)
+    {
+        var metadataIds = new List<Guid> { item.Id };
+        var imageIds = new List<Guid> { item.Id };
+
+        if (item is Season season && season.SeriesId != Guid.Empty)
+        {
+            metadataIds.Add(season.SeriesId);
+            imageIds.Add(season.SeriesId);
+        }
+
+        return (metadataIds, imageIds);
+    }
+
+    private string? ResolveSeasonSeriesName(Season season)
+    {
+        if (!string.IsNullOrWhiteSpace(season.SeriesName))
+        {
+            return season.SeriesName;
+        }
+
+        var parentSeriesId = season.SeriesId != Guid.Empty ? season.SeriesId : season.ParentId;
+        if (parentSeriesId != Guid.Empty)
+        {
+            var series = _libraryManager.GetItemById(parentSeriesId);
+            if (!string.IsNullOrWhiteSpace(series?.Name))
+            {
+                return series.Name;
+            }
+        }
+
+        return null;
     }
 
     private static bool IsExcludedCreatorUsername(string? username, PluginConfiguration config)

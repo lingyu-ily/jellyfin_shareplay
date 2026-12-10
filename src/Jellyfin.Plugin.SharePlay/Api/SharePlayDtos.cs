@@ -65,10 +65,16 @@ public sealed class ShareLinkDto
     public string DisplayTitle { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the item kind (Movie, Episode, Video, MusicVideo).
+    /// Gets or sets the item kind (Movie, Episode, Video, MusicVideo, Season, Series).
     /// </summary>
     [JsonPropertyName("itemType")]
     public string ItemType { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the authorization scope granularity (SingleItem, Season, Series).
+    /// </summary>
+    [JsonPropertyName("scopeKind")]
+    public string ScopeKind { get; set; } = nameof(Models.ShareScopeKind.SingleItem);
 
     /// <summary>
     /// Gets or sets the creator's username.
@@ -135,6 +141,7 @@ public sealed class ShareLinkDto
             ItemId = record.ItemId,
             DisplayTitle = record.DisplayTitle,
             ItemType = record.ItemType,
+            ScopeKind = record.GetEffectiveScopeKind().ToString(),
             CreatedByUsername = record.CreatedByUsername,
             CreatedAtUtc = record.CreatedAtUtc,
             ExpiresAtUtc = record.ExpiresAtUtc,

@@ -168,13 +168,17 @@ public sealed class SharePlayController : ControllerBase
             }
             else
             {
+                var scopeKind = link.GetEffectiveScopeKind();
+                var isCollection = scopeKind is ShareScopeKind.Series or ShareScopeKind.Season;
                 var item = _libraryManager.GetItemById(link.ItemId);
                 if (item is null || !_linkService.IsItemShareable(item))
                 {
                     state = "unavailable";
                     httpStatus = StatusCodes.Status404NotFound;
-                    heading = "影片暫時無法觀看";
-                    message = "原分享影片已從媒體庫移除或目前無法存取。";
+                    heading = isCollection ? "節目暫時無法觀看" : "影片暫時無法觀看";
+                    message = isCollection
+                        ? "原分享節目已從媒體庫移除或目前無法存取。"
+                        : "原分享影片已從媒體庫移除或目前無法存取。";
                 }
                 else
                 {
@@ -182,14 +186,20 @@ public sealed class SharePlayController : ControllerBase
                     var hasValidCookie = _linkService.HasValidGrantCookie(link.Code, cookieSecret);
                     expiresAtUtc = link.ExpiresAtUtc;
                     hideMeta = link.HasPassword && config.HidePreviewMetadataWhenPasswordProtected && !hasValidCookie;
-                    displayTitle = hideMeta ? "受密碼保護的限時分享影片" : link.DisplayTitle;
-                    overview = hideMeta ? "請輸入密碼以觀看這部限時分享影片。" : TrimOverview(item.Overview);
+                    displayTitle = hideMeta
+                        ? (isCollection ? "受密碼保護的限時分享節目" : "受密碼保護的限時分享影片")
+                        : link.DisplayTitle;
+                    overview = hideMeta
+                        ? (isCollection ? "請輸入密碼以觀看這部限時分享節目。" : "請輸入密碼以觀看這部限時分享影片。")
+                        : TrimOverview(item.Overview, isCollection);
                     hasPoster = !hideMeta && !string.IsNullOrEmpty(ResolvePreviewImagePath(item));
                     ogType = link.ItemType.Equals("Movie", StringComparison.OrdinalIgnoreCase)
                         ? "video.movie"
                         : link.ItemType.Equals("Episode", StringComparison.OrdinalIgnoreCase)
                             ? "video.episode"
-                            : "video.other";
+                            : isCollection
+                                ? "video.tv_show"
+                                : "video.other";
 
                     if (!hasValidCookie && link.MaxViews.HasValue && link.CurrentViews >= link.MaxViews.Value)
                     {
@@ -203,7 +213,9 @@ public sealed class SharePlayController : ControllerBase
                         state = "password_required";
                         httpStatus = StatusCodes.Status200OK;
                         heading = displayTitle;
-                        message = "此分享影片受密碼保護，請輸入密碼以進入觀看。";
+                        message = isCollection
+                            ? "此分享節目受密碼保護，請輸入密碼以進入觀看。"
+                            : "此分享影片受密碼保護，請輸入密碼以進入觀看。";
                         pageTitle = $"{displayTitle} - Jellyfin SharePlay";
                     }
                     else
@@ -211,7 +223,9 @@ public sealed class SharePlayController : ControllerBase
                         state = "ready";
                         httpStatus = StatusCodes.Status200OK;
                         heading = displayTitle;
-                        message = "正在準備您的專屬觀看連線，即將跳轉至影片頁面...";
+                        message = isCollection
+                            ? "正在準備您的專屬觀看連線，即將跳轉至節目頁面..."
+                            : "正在準備您的專屬觀看連線，即將跳轉至影片頁面...";
                         pageTitle = $"{displayTitle} - Jellyfin SharePlay";
                     }
                 }
@@ -348,6 +362,11 @@ public sealed class SharePlayController : ControllerBase
                 var itemIdStr = result.Grant.AllowedItemId.ToString("N");
                 var serverId = result.ServerId ?? _applicationHost.SystemId;
                 var detailsUrl = $"{basePrefix}/web/index.html#/details?id={itemIdStr}&serverId={Uri.EscapeDataString(serverId)}";
+                var scopeKind = result.Link.GetEffectiveScopeKind();
+                var redeemedItem = _libraryManager.GetItemById(result.Grant.AllowedItemId);
+                var resolvedScope = redeemedItem is not null
+                    ? _linkService.ResolveScopeForItem(redeemedItem)
+                    : null;
 
                 return Ok(new
                 {
@@ -356,6 +375,8 @@ public sealed class SharePlayController : ControllerBase
                     accessToken = result.Grant.AccessToken,
                     itemId = itemIdStr,
                     itemName = result.Link.DisplayTitle,
+                    scopeKind = scopeKind.ToString(),
+                    allowedNavigationItemIds = FormatNavigationIds(resolvedScope?.NavigationItemIds, result.Grant.AllowedItemId),
                     shareCode = result.Link.Code,
                     expiresAtUtc = result.Grant.ExpiresAtUtc,
                     baseUrl = basePrefix,
@@ -433,12 +454,15 @@ public sealed class SharePlayController : ControllerBase
             return Ok(new { active = false });
         }
 
+        var scope = active.GetEffectiveScope();
         return Ok(new
         {
             active = true,
             shareCode = active.Link.Code,
             itemId = active.Grant.AllowedItemId.ToString("N"),
             itemName = active.Link.DisplayTitle,
+            scopeKind = scope.ScopeKind.ToString(),
+            allowedNavigationItemIds = FormatNavigationIds(scope.NavigationItemIds, active.Grant.AllowedItemId),
             expiresAtUtc = active.Grant.ExpiresAtUtc,
             serverId = _applicationHost.SystemId,
             shareUserId = authInfo.UserId.ToString("N")
@@ -506,6 +530,12 @@ public sealed class SharePlayController : ControllerBase
 
         var item = _libraryManager.GetItemById<BaseItem>(itemId, user);
         var shareable = _linkService.IsItemShareable(item);
+        var scopeKind = item is not null && shareable
+            ? _linkService.GetScopeKind(item)
+            : ShareScopeKind.SingleItem;
+        var resolvedScope = item is not null && shareable && scopeKind != ShareScopeKind.SingleItem
+            ? _linkService.ResolveScopeForItem(item)
+            : null;
         var config = _configProvider.Current;
         var publicBase = ResolvePublicBaseUrl(config, GetNormalizedBaseUrlPrefix());
         var now = DateTime.UtcNow;
@@ -523,7 +553,11 @@ public sealed class SharePlayController : ControllerBase
             canCreate = true,
             shareable,
             itemName = item?.Name ?? string.Empty,
+            displayTitle = item is not null ? FormatItemDisplayTitle(item) : string.Empty,
             itemType = item?.GetBaseItemKind().ToString() ?? string.Empty,
+            scopeKind = scopeKind.ToString(),
+            seasonCount = resolvedScope?.SeasonCount ?? 0,
+            episodeCount = resolvedScope?.EpisodeCount ?? 0,
             links
         });
     }
@@ -805,15 +839,75 @@ public sealed class SharePlayController : ControllerBase
                 return TryFromItem(series);
             }
         }
+        else if (item is Season season)
+        {
+            var parentSeriesId = season.SeriesId != Guid.Empty ? season.SeriesId : season.ParentId;
+            if (parentSeriesId != Guid.Empty)
+            {
+                var series = _libraryManager.GetItemById(parentSeriesId);
+                if (series is not null)
+                {
+                    return TryFromItem(series);
+                }
+            }
+        }
 
         return null;
     }
 
-    private static string TrimOverview(string? overview)
+    private string FormatItemDisplayTitle(BaseItem item)
+    {
+        if (item is Episode episode && !string.IsNullOrWhiteSpace(episode.SeriesName))
+        {
+            if (episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue)
+            {
+                return $"{episode.SeriesName} S{episode.ParentIndexNumber.Value:00}E{episode.IndexNumber.Value:00} - {episode.Name}";
+            }
+
+            return $"{episode.SeriesName} - {episode.Name}";
+        }
+
+        if (item is Season season)
+        {
+            var seriesName = season.SeriesName;
+            if (string.IsNullOrWhiteSpace(seriesName))
+            {
+                var parentSeriesId = season.SeriesId != Guid.Empty ? season.SeriesId : season.ParentId;
+                if (parentSeriesId != Guid.Empty)
+                {
+                    seriesName = _libraryManager.GetItemById(parentSeriesId)?.Name;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(seriesName))
+            {
+                return $"{seriesName} - {season.Name}";
+            }
+        }
+
+        return item.Name ?? item.Id.ToString("N");
+    }
+
+    private static string[] FormatNavigationIds(IReadOnlySet<Guid>? navigationIds, Guid fallbackRootId)
+    {
+        if (navigationIds is not null && navigationIds.Count > 0)
+        {
+            return navigationIds
+                .Where(id => id != Guid.Empty)
+                .Select(id => id.ToString("N"))
+                .ToArray();
+        }
+
+        return fallbackRootId != Guid.Empty ? [fallbackRootId.ToString("N")] : [];
+    }
+
+    private static string TrimOverview(string? overview, bool isCollection = false)
     {
         if (string.IsNullOrWhiteSpace(overview))
         {
-            return "限時分享影片，點開連結即可直接觀看。";
+            return isCollection
+                ? "限時分享節目，點開連結即可直接觀看。"
+                : "限時分享影片，點開連結即可直接觀看。";
         }
 
         var compact = overview.Replace('\r', ' ').Replace('\n', ' ').Trim();

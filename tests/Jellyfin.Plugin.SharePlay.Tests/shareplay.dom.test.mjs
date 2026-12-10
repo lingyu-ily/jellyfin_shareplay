@@ -323,3 +323,213 @@ test('Viewer mode locks route to allowed item and displays expiration overlay on
     assert.ok(document.getElementById('jf-shareplay-expired-overlay'), 'Expected expiration overlay after 401 expired response');
     assert.equal(windowObj.localStorage.getItem('jellyfin_credentials'), null);
 });
+
+test('Creator mode on Series page mounts Share button and shows series scope summary without scope switcher', async () => {
+    const seriesId = 'aaaaaaaa111122223333444455556666';
+
+    const { sandbox, body, document } = createSandbox({
+        hash: `#/details?id=${seriesId}&serverId=srv1`,
+        localStorageData: {
+            jellyfin_credentials: JSON.stringify({
+                Servers: [{ Id: 'srv1', UserId: 'admin9999', AccessToken: 'admin-token' }]
+            })
+        },
+        fetchImpl: async (url) => {
+            if (url.endsWith('/SharePlay/Capabilities')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    json: async () => ({ enabled: true, canCreate: true, defaultExpirationHours: 24, maxExpirationHours: 168 })
+                };
+            }
+            if (url.includes(`/SharePlay/Items/${seriesId}/Links`)) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    json: async () => ({
+                        canCreate: true,
+                        shareable: true,
+                        itemName: 'Severance',
+                        displayTitle: 'Severance',
+                        itemType: 'Series',
+                        scopeKind: 'Series',
+                        seasonCount: 2,
+                        episodeCount: 19,
+                        links: []
+                    })
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        }
+    });
+
+    const detailButtons = createFakeElement('div');
+    detailButtons.className = 'mainDetailButtons';
+    body.appendChild(detailButtons);
+
+    vm.runInContext(scriptSource, sandbox);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    const shareBtn = document.getElementById('jf-shareplay-detail-btn');
+    assert.ok(shareBtn, 'Expected Share button on Series details page');
+
+    shareBtn.dispatch('click');
+    const modal = document.getElementById('jf-shareplay-modal-overlay');
+    assert.ok(modal);
+
+    const subtitle = modal.querySelector('.jf-sp-modal-subtitle');
+    assert.ok(subtitle.textContent.includes('Severance'));
+    assert.ok(subtitle.textContent.includes('整部電視節目'));
+    assert.ok(subtitle.textContent.includes('2 季'));
+    assert.ok(subtitle.textContent.includes('19 集'));
+
+    const existingTitle = modal.querySelector('.jf-sp-existing-title');
+    assert.equal(existingTitle.textContent, '此節目的分享連結');
+});
+
+test('Viewer mode for Series scope allows navigating Series -> Season -> Episode and blocks out-of-scope routes', async () => {
+    const seriesId = 'aaaaaaaa111122223333444455556666';
+    const seasonId = 'bbbbbbbb111122223333444455556666';
+    const episodeId = 'cccccccc111122223333444455556666';
+    const otherId = 'dddddddd111122223333444455556666';
+    const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+
+    const { sandbox, windowObj, document, location } = createSandbox({
+        hash: `#/details?id=${seriesId}&serverId=srv1`,
+        localStorageData: {
+            jellyfin_credentials: JSON.stringify({
+                Servers: [{ Id: 'srv1', UserId: 'shareuser1111', AccessToken: 'scoped-series-token' }]
+            })
+        },
+        sessionStorageData: {
+            jf_shareplay_active: JSON.stringify({
+                shareCode: 'SeriesCode12',
+                itemId: seriesId,
+                itemName: 'Severance',
+                scopeKind: 'Series',
+                allowedNavigationItemIds: [seriesId, seasonId, episodeId],
+                expiresAtUtc: futureIso,
+                serverId: 'srv1',
+                shareUserId: 'shareuser1111'
+            })
+        },
+        fetchImpl: async (url) => {
+            if (url.endsWith('/SharePlay/Public/SessionStatus')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    json: async () => ({
+                        active: true,
+                        shareCode: 'SeriesCode12',
+                        itemId: seriesId,
+                        itemName: 'Severance',
+                        scopeKind: 'Series',
+                        allowedNavigationItemIds: [seriesId, seasonId, episodeId],
+                        expiresAtUtc: futureIso,
+                        serverId: 'srv1',
+                        shareUserId: 'shareuser1111'
+                    })
+                };
+            }
+            return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+        }
+    });
+
+    vm.runInContext(scriptSource, sandbox);
+    await new Promise((r) => setImmediate(r));
+
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-scope-series'));
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-on-root'));
+    const rootBtn = document.querySelector('.jf-sp-root-btn');
+    assert.ok(rootBtn);
+    assert.equal(rootBtn.style.display, 'none', 'Root back button should be hidden on root Series page');
+
+    // Navigate to Season inside Series -> allowed, not on root, shows "返回節目"
+    location.hash = `#/details?id=${seasonId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, `#/details?id=${seasonId}&serverId=srv1`);
+    assert.ok(!document.documentElement.classList.contains('jf-shareplay-on-root'));
+    assert.equal(rootBtn.style.display, '');
+    assert.equal(rootBtn.textContent, '返回節目');
+
+    // Navigate to Episode inside Series -> allowed
+    location.hash = `#/details?id=${episodeId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, `#/details?id=${episodeId}&serverId=srv1`);
+
+    // Click "返回節目" -> jumps back to Series root
+    rootBtn.dispatch('click');
+    assert.equal(location.hash, `#/details?id=${seriesId}&serverId=srv1`);
+
+    // Navigate to an out-of-scope item -> forced back to Series root
+    location.hash = `#/details?id=${otherId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, `#/details?id=${seriesId}&serverId=srv1`);
+});
+
+test('Viewer mode for Season scope redirects parent Series navigation back to Season root', async () => {
+    const seriesId = 'aaaaaaaa111122223333444455556666';
+    const seasonId = 'bbbbbbbb111122223333444455556666';
+    const episodeId = 'cccccccc111122223333444455556666';
+    const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+
+    const { sandbox, windowObj, document, location } = createSandbox({
+        hash: `#/details?id=${episodeId}&serverId=srv1`,
+        localStorageData: {
+            jellyfin_credentials: JSON.stringify({
+                Servers: [{ Id: 'srv1', UserId: 'shareuser1111', AccessToken: 'scoped-season-token' }]
+            })
+        },
+        sessionStorageData: {
+            jf_shareplay_active: JSON.stringify({
+                shareCode: 'SeasonCode12',
+                itemId: seasonId,
+                itemName: 'Severance - Season 1',
+                scopeKind: 'Season',
+                allowedNavigationItemIds: [seasonId, episodeId],
+                expiresAtUtc: futureIso,
+                serverId: 'srv1',
+                shareUserId: 'shareuser1111'
+            })
+        },
+        fetchImpl: async (url) => {
+            if (url.endsWith('/SharePlay/Public/SessionStatus')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    json: async () => ({
+                        active: true,
+                        shareCode: 'SeasonCode12',
+                        itemId: seasonId,
+                        itemName: 'Severance - Season 1',
+                        scopeKind: 'Season',
+                        allowedNavigationItemIds: [seasonId, episodeId],
+                        expiresAtUtc: futureIso,
+                        serverId: 'srv1',
+                        shareUserId: 'shareuser1111'
+                    })
+                };
+            }
+            return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+        }
+    });
+
+    vm.runInContext(scriptSource, sandbox);
+    await new Promise((r) => setImmediate(r));
+
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-scope-season'));
+    assert.equal(location.hash, `#/details?id=${episodeId}&serverId=srv1`);
+    const rootBtn = document.querySelector('.jf-sp-root-btn');
+    assert.equal(rootBtn.style.display, '');
+    assert.equal(rootBtn.textContent, '返回本季');
+
+    // Trying to navigate up to parent Series -> redirected back to Season root
+    location.hash = `#/details?id=${seriesId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, `#/details?id=${seasonId}&serverId=srv1`);
+});

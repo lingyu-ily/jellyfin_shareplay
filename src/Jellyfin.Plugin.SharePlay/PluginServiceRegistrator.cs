@@ -19,6 +19,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ISharePlayConfigurationProvider, PluginConfigurationProvider>();
         serviceCollection.AddSingleton<IPasswordRateLimiter, SlidingWindowPasswordRateLimiter>();
         serviceCollection.AddSingleton<IShareAccountService, ShareAccountService>();
+        serviceCollection.AddSingleton<IShareScopeResolver, ShareScopeResolver>();
         serviceCollection.AddSingleton<IShareLinkStore, JsonShareLinkStore>();
         serviceCollection.AddSingleton<IShareLinkService, ShareLinkService>();
         serviceCollection.AddHostedService<SharePlayStartupHostedService>();

@@ -32,6 +32,7 @@ html.jf-shareplay-mode [data-action="played"],
 html.jf-shareplay-mode [data-action="edit"],
 html.jf-shareplay-mode [data-action="delete"],
 html.jf-shareplay-mode [data-action="addtoplaylist"],
+html.jf-shareplay-mode [data-action="menu"],
 html.jf-shareplay-mode .btnUserData,
 html.jf-shareplay-mode .btnDownload,
 html.jf-shareplay-mode .btnMoreCommands,
@@ -54,6 +55,24 @@ html.jf-shareplay-mode .personCard a,
 html.jf-shareplay-mode .personCard .cardBox {
     pointer-events: none !important;
     cursor: default !important;
+}
+
+/* Re-enable TV Series / Season browsing sections and scoped back navigation for collection shares */
+html.jf-shareplay-mode.jf-shareplay-scope-series #childrenCollapsible,
+html.jf-shareplay-mode.jf-shareplay-scope-season #childrenCollapsible,
+html.jf-shareplay-mode.jf-shareplay-scope-series #nextUpCollapsible,
+html.jf-shareplay-mode.jf-shareplay-scope-series .nextUpSection {
+    display: block !important;
+}
+
+html.jf-shareplay-mode.jf-shareplay-scope-series:not(.jf-shareplay-on-root) .headerBackButton,
+html.jf-shareplay-mode.jf-shareplay-scope-season:not(.jf-shareplay-on-root) .headerBackButton {
+    display: inline-flex !important;
+}
+
+html.jf-shareplay-mode.jf-shareplay-scope-series:not(.jf-shareplay-on-root) .parentName a {
+    pointer-events: auto !important;
+    cursor: pointer !important;
 }
 
 /* Compact top-right status pill in SharePlay Viewer Mode */
@@ -84,6 +103,22 @@ html.jf-shareplay-mode .personCard .cardBox {
     background: #00a4dc;
     box-shadow: 0 0 8px #00a4dc;
     flex-shrink: 0;
+}
+
+#jf-shareplay-viewer-banner .jf-sp-root-btn {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 164, 220, 0.55);
+    background: rgba(0, 164, 220, 0.2);
+    color: #e0f2fe;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.16s ease;
+}
+
+#jf-shareplay-viewer-banner .jf-sp-root-btn:hover {
+    background: rgba(0, 164, 220, 0.35);
 }
 
 #jf-shareplay-viewer-banner .jf-sp-exit-btn {
@@ -383,6 +418,11 @@ html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner:hover 
 .jf-sp-status-inactive {
     background: rgba(255, 255, 255, 0.12);
     color: rgba(255, 255, 255, 0.65);
+}
+
+.jf-sp-status-scope {
+    background: rgba(0, 164, 220, 0.22);
+    color: #7dd3fc;
 }
 
 .jf-sp-link-ops {

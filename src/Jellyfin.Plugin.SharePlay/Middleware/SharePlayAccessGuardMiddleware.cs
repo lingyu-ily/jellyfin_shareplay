@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Jellyfin.Plugin.SharePlay.Models;
 using Jellyfin.Plugin.SharePlay.Services;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
@@ -112,6 +113,7 @@ public sealed class SharePlayAccessGuardMiddleware
         }
 
         var grant = activeContext.Grant;
+        var scope = activeContext.GetEffectiveScope();
         var shareUserId = authInfo.UserId;
 
         switch (classification.Category)
@@ -124,7 +126,7 @@ public sealed class SharePlayAccessGuardMiddleware
 
             case SharePlayRequestCategory.SelfUserRead:
             case SharePlayRequestCategory.SelfUserImageRead:
-                if (!classification.RouteUserId.HasValue || classification.RouteUserId.Value == shareUserId)
+                if (IsUserIdAllowed(classification, shareUserId))
                 {
                     await _next(context).ConfigureAwait(false);
                     return;
@@ -149,7 +151,7 @@ public sealed class SharePlayAccessGuardMiddleware
                 return;
 
             case SharePlayRequestCategory.ItemPlaybackOrStream:
-                if (classification.ItemId.HasValue && classification.ItemId.Value == grant.AllowedItemId)
+                if (classification.ItemId.HasValue && scope.AllowsPlayback(classification.ItemId.Value))
                 {
                     await _next(context).ConfigureAwait(false);
                     return;
@@ -158,24 +160,112 @@ public sealed class SharePlayAccessGuardMiddleware
                 break;
 
             case SharePlayRequestCategory.ItemMetadataRead:
-                if (classification.ItemId.HasValue
-                    && grant.AllowsMetadata(classification.ItemId.Value)
-                    && (!classification.RouteUserId.HasValue || classification.RouteUserId.Value == shareUserId))
+                if (IsUserIdAllowed(classification, shareUserId))
                 {
-                    await _next(context).ConfigureAwait(false);
-                    return;
+                    var idsToCheck = classification.ItemIds is { Count: > 0 }
+                        ? classification.ItemIds
+                        : (classification.ItemId.HasValue ? [classification.ItemId.Value] : Array.Empty<Guid>());
+
+                    var parentAllowed = !classification.ParentId.HasValue
+                                        || scope.AllowsMetadata(classification.ParentId.Value)
+                                        || scope.AllowsBrowseContainer(classification.ParentId.Value);
+
+                    if (idsToCheck.Count > 0 && parentAllowed && idsToCheck.All(scope.AllowsMetadata))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
                 }
 
                 break;
 
             case SharePlayRequestCategory.ItemImageRead:
-                if (classification.ItemId.HasValue && grant.AllowsImage(classification.ItemId.Value))
+                if (classification.ItemId.HasValue && scope.AllowsImage(classification.ItemId.Value))
                 {
                     await _next(context).ConfigureAwait(false);
                     return;
                 }
 
                 break;
+
+            case SharePlayRequestCategory.ItemChildrenRead:
+                if (scope.ScopeKind == ShareScopeKind.SingleItem)
+                {
+                    await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
+                    return;
+                }
+
+                if (IsUserIdAllowed(classification, shareUserId)
+                    && classification.ParentId.HasValue
+                    && scope.AllowsBrowseContainer(classification.ParentId.Value))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ShowSeasonsRead:
+                if (scope.ScopeKind != ShareScopeKind.Series)
+                {
+                    await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
+                    return;
+                }
+
+                if (IsUserIdAllowed(classification, shareUserId)
+                    && classification.ItemId.HasValue
+                    && scope.AllowsShowSeasons(classification.ItemId.Value))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ShowEpisodesRead:
+                if (scope.ScopeKind == ShareScopeKind.SingleItem)
+                {
+                    await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
+                    return;
+                }
+
+                if (IsUserIdAllowed(classification, shareUserId)
+                    && classification.ItemId.HasValue
+                    && scope.AllowsShowEpisodes(
+                        classification.ItemId.Value,
+                        classification.SeasonId,
+                        classification.SeasonNumber))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                // If Jellyfin Web issues a generic same-series episodes lookup without a season filter under a Season grant,
+                // degrade cleanly to an empty QueryResult rather than breaking the UI with a 403.
+                if (scope.ScopeKind == ShareScopeKind.Season
+                    && IsUserIdAllowed(classification, shareUserId)
+                    && classification.ItemId.HasValue
+                    && scope.SeriesId.HasValue
+                    && classification.ItemId.Value == scope.SeriesId.Value
+                    && !classification.SeasonId.HasValue
+                    && !classification.SeasonNumber.HasValue)
+                {
+                    await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ShowNextUpRead:
+                if (IsUserIdAllowed(classification, shareUserId)
+                    && scope.AllowsShowNextUp(classification.ItemId, classification.ParentId))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
+                return;
 
             case SharePlayRequestCategory.EmptyQueryResult:
                 await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
@@ -191,18 +281,32 @@ public sealed class SharePlayAccessGuardMiddleware
         }
 
         _logger.LogInformation(
-            "Blocked SharePlay grant {GrantId} (allowed item {AllowedItemId}) from {Method} {Path}",
+            "Blocked SharePlay grant {GrantId} (scope {ScopeKind}, root {AllowedItemId}) from {Method} {Path}",
             grant.GrantId,
+            scope.ScopeKind,
             grant.AllowedItemId,
             context.Request.Method,
             context.Request.Path.Value);
+
+        var blockedMessage = scope.ScopeKind switch
+        {
+            ShareScopeKind.Series => "此分享連結僅授權觀看指定的電視節目。",
+            ShareScopeKind.Season => "此分享連結僅授權觀看指定的影集季數。",
+            _ => "此分享連結僅授權觀看指定的單一影片。"
+        };
 
         await WriteJsonErrorAsync(
             context,
             StatusCodes.Status403Forbidden,
             BlockedHeader,
             "ShareScopeForbidden",
-            "此分享連結僅授權觀看指定的單一影片。").ConfigureAwait(false);
+            blockedMessage).ConfigureAwait(false);
+    }
+
+    private static bool IsUserIdAllowed(SharePlayRequestClassification classification, Guid shareUserId)
+    {
+        return (!classification.RouteUserId.HasValue || classification.RouteUserId.Value == shareUserId)
+               && (!classification.QueryUserId.HasValue || classification.QueryUserId.Value == shareUserId);
     }
 
     private async Task HandlePlaybackProgressNoOpAsync(HttpContext context, ITranscodeManager transcodeManager)
