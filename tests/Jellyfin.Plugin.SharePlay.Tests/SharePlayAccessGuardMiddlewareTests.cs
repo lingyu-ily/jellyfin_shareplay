@@ -6,9 +6,12 @@ using Jellyfin.Plugin.SharePlay.Models;
 using Jellyfin.Plugin.SharePlay.Services;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -677,6 +680,93 @@ public sealed class SharePlayAccessGuardMiddlewareTests
         return new ActiveShareGrantContext(grant, link, scope);
     }
 
+    [Fact]
+    public async Task InvokeAsync_ThemeControlStrictScope_AllowsInScopeThemeAndBlocksOutOfScope()
+    {
+        var grant = CreateActiveGrant();
+        var inScopeThemeId = Guid.Parse("44444444-5555-6666-7777-888899990001");
+        var outOfScopeThemeId = Guid.Parse("44444444-5555-6666-7777-888899990002");
+        var nonThemeAudioId = Guid.Parse("44444444-5555-6666-7777-888899990003");
+
+        var library = new Mock<ILibraryManager>();
+        library.Setup(l => l.GetItemById(inScopeThemeId)).Returns(new Audio
+        {
+            Id = inScopeThemeId,
+            ExtraType = ExtraType.ThemeSong,
+            OwnerId = SeriesId
+        });
+        library.Setup(l => l.GetItemById(outOfScopeThemeId)).Returns(new Audio
+        {
+            Id = outOfScopeThemeId,
+            ExtraType = ExtraType.ThemeSong,
+            OwnerId = OtherItemId
+        });
+        library.Setup(l => l.GetItemById(nonThemeAudioId)).Returns(new Audio
+        {
+            Id = nonThemeAudioId,
+            ExtraType = null,
+            OwnerId = SeriesId
+        });
+
+        // In-scope item themes query -> allowed
+        var inScopeQueryNext = false;
+        await InvokeAsync(
+            CreateMiddleware(() => inScopeQueryNext = true),
+            CreateContext("GET", $"/ThemeControl/Items/{AllowedItemId:N}/Themes"),
+            ShareAuth(),
+            grant,
+            libraryManager: library);
+        Assert.True(inScopeQueryNext);
+
+        // Out-of-scope item themes query -> blocked in strict mode
+        var outScopeQueryNext = false;
+        var outCtx = CreateContext("GET", $"/ThemeControl/Items/{OtherItemId:N}/Themes");
+        await InvokeAsync(CreateMiddleware(() => outScopeQueryNext = true), outCtx, ShareAuth(), grant, libraryManager: library);
+        Assert.False(outScopeQueryNext);
+        Assert.Equal(StatusCodes.Status403Forbidden, outCtx.Response.StatusCode);
+
+        // In-scope theme stream -> allowed
+        var inScopeStreamNext = false;
+        await InvokeAsync(
+            CreateMiddleware(() => inScopeStreamNext = true),
+            CreateContext("GET", $"/ThemeControl/Stream/{inScopeThemeId:N}"),
+            ShareAuth(),
+            grant,
+            libraryManager: library);
+        Assert.True(inScopeStreamNext);
+
+        // Out-of-scope theme stream -> blocked in strict mode, allowed in browse mode
+        var outScopeStreamNext = false;
+        await InvokeAsync(
+            CreateMiddleware(() => outScopeStreamNext = true),
+            CreateContext("GET", $"/ThemeControl/Stream/{outOfScopeThemeId:N}"),
+            ShareAuth(),
+            grant,
+            libraryManager: library);
+        Assert.False(outScopeStreamNext);
+
+        var browseStreamNext = false;
+        await InvokeAsync(
+            CreateMiddleware(() => browseStreamNext = true),
+            CreateContext("GET", $"/ThemeControl/Stream/{outOfScopeThemeId:N}"),
+            ShareAuth(),
+            grant,
+            allowBrowseOtherItems: true,
+            libraryManager: library);
+        Assert.True(browseStreamNext);
+
+        // Non-ThemeSong audio -> always blocked even in browse mode
+        var nonThemeNext = false;
+        await InvokeAsync(
+            CreateMiddleware(() => nonThemeNext = true),
+            CreateContext("GET", $"/ThemeControl/Stream/{nonThemeAudioId:N}"),
+            ShareAuth(),
+            grant,
+            allowBrowseOtherItems: true,
+            libraryManager: library);
+        Assert.False(nonThemeNext);
+    }
+
     private static async Task InvokeAsync(
         SharePlayAccessGuardMiddleware middleware,
         HttpContext context,
@@ -685,7 +775,8 @@ public sealed class SharePlayAccessGuardMiddlewareTests
         bool isKnownShareToken = false,
         Mock<ITranscodeManager>? transcodeManager = null,
         EncodingOptions? encodingOptions = null,
-        bool allowBrowseOtherItems = false)
+        bool allowBrowseOtherItems = false,
+        Mock<ILibraryManager>? libraryManager = null)
     {
         var accountService = new Mock<IShareAccountService>();
         accountService.Setup(a => a.IsShareUser(ShareUserId)).Returns(true);
@@ -708,6 +799,7 @@ public sealed class SharePlayAccessGuardMiddlewareTests
         authContext.Setup(a => a.GetAuthorizationInfo(context)).ReturnsAsync(authInfo);
 
         var transcode = transcodeManager ?? new Mock<ITranscodeManager>();
+        var library = libraryManager ?? new Mock<ILibraryManager>();
 
         await middleware.InvokeAsync(
             context,
@@ -716,6 +808,7 @@ public sealed class SharePlayAccessGuardMiddlewareTests
             configProvider.Object,
             serverConfig.Object,
             authContext.Object,
-            transcode.Object);
+            transcode.Object,
+            library.Object);
     }
 }

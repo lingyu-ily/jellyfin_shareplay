@@ -4,9 +4,11 @@ using Jellyfin.Plugin.SharePlay.Models;
 using Jellyfin.Plugin.SharePlay.Services;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -64,7 +66,8 @@ public sealed class SharePlayAccessGuardMiddleware
         ISharePlayConfigurationProvider configProvider,
         IServerConfigurationManager serverConfigurationManager,
         IAuthorizationContext authorizationContext,
-        ITranscodeManager transcodeManager)
+        ITranscodeManager transcodeManager,
+        ILibraryManager libraryManager)
     {
         var baseUrl = serverConfigurationManager.GetNetworkConfiguration().BaseUrl;
         var classification = SharePlayRequestClassifier.Classify(
@@ -210,6 +213,26 @@ public sealed class SharePlayAccessGuardMiddleware
             case SharePlayRequestCategory.ItemImageRead:
                 if (allowBrowseOtherItems
                     || (classification.ItemId.HasValue && scope.AllowsImage(classification.ItemId.Value)))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ThemeControlItemThemesRead:
+                if (allowBrowseOtherItems
+                    || (classification.ItemId.HasValue && scope.AllowsMetadata(classification.ItemId.Value)))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
+            case SharePlayRequestCategory.ThemeControlStreamRead:
+                if (classification.ItemId.HasValue
+                    && IsThemeControlStreamAllowed(classification.ItemId.Value, allowBrowseOtherItems, scope, libraryManager))
                 {
                     await _next(context).ConfigureAwait(false);
                     return;
@@ -588,6 +611,33 @@ public sealed class SharePlayAccessGuardMiddleware
 
         value = default;
         return false;
+    }
+
+    private static bool IsThemeControlStreamAllowed(
+        Guid themeItemId,
+        bool allowBrowseOtherItems,
+        ResolvedShareScope scope,
+        ILibraryManager libraryManager)
+    {
+        var themeItem = libraryManager.GetItemById(themeItemId);
+        if (themeItem is null || themeItem.ExtraType != ExtraType.ThemeSong)
+        {
+            return false;
+        }
+
+        if (allowBrowseOtherItems)
+        {
+            return true;
+        }
+
+        var ownerId = themeItem.OwnerId != Guid.Empty ? themeItem.OwnerId : themeItem.ParentId;
+        if (ownerId == Guid.Empty)
+        {
+            return false;
+        }
+
+        return scope.AllowsMetadata(ownerId)
+               || (scope.SeriesId.HasValue && scope.SeriesId.Value == ownerId);
     }
 
     private static async Task WriteRawJsonAsync(HttpContext context, string json)

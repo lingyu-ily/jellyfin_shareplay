@@ -43,6 +43,31 @@ public sealed class SharePlayRequestClassifierTests
     }
 
     [Theory]
+    [InlineData("GET", "/ThemeControl/client.js")]
+    [InlineData("GET", "/ThemeControl/client.css")]
+    [InlineData("GET", "/ThemeControl/Config")]
+    public void Classify_ThemeControlPublicAssets_AllowedAsSystemBootstrap(string method, string path)
+    {
+        var result = SharePlayRequestClassifier.Classify(method, path);
+        Assert.Equal(SharePlayRequestCategory.SystemBootstrapRead, result.Category);
+    }
+
+    [Fact]
+    public void Classify_ThemeControlScopedRoutes_ExtractsItemId()
+    {
+        var themes = SharePlayRequestClassifier.Classify("GET", $"/ThemeControl/Items/{SampleItemId:N}/Themes");
+        Assert.Equal(SharePlayRequestCategory.ThemeControlItemThemesRead, themes.Category);
+        Assert.Equal(SampleItemId, themes.ItemId);
+
+        var stream = SharePlayRequestClassifier.Classify("GET", $"/ThemeControl/Stream/{SampleItemId:N}");
+        Assert.Equal(SharePlayRequestCategory.ThemeControlStreamRead, stream.Category);
+        Assert.Equal(SampleItemId, stream.ItemId);
+
+        var postBlocked = SharePlayRequestClassifier.Classify("POST", $"/ThemeControl/Items/{SampleItemId:N}/Themes");
+        Assert.Equal(SharePlayRequestCategory.Forbidden, postBlocked.Category);
+    }
+
+    [Theory]
     [InlineData("GET", "/Items/11111111222233334444555566667777/File")]
     [InlineData("GET", "/Items/11111111222233334444555566667777/Download")]
     [InlineData("POST", "/UserFavoriteItems/11111111222233334444555566667777")]

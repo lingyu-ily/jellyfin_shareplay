@@ -8,6 +8,14 @@
         "category":  "General",
         "versions":  [
                          {
+                             "version":  "1.0.4.0",
+                             "changelog":  "Allow scoped Theme Control plugin endpoints (/ThemeControl/Items/{id}/Themes, /ThemeControl/Stream/{id}, and public assets) so SharePlay viewers can hear item theme songs within their authorized scope (and while browsing when AllowBrowseOtherItems is enabled) while strictly enforcing ExtraType.ThemeSong verification.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://raw.githubusercontent.com/lingyu-ily/jellyfin_shareplay/main/releases/jellyfin-shareplay_1.0.4.0.zip",
+                             "checksum":  "1e5e3c0b90beb9f77e33120d7ea0cdc8",
+                             "timestamp":  "2026-12-11T03:07:41Z"
+                         },
+                         {
                              "version":  "1.0.3.0",
                              "changelog":  "Allow SharePlay viewers to read-only browse other movies, TV shows, libraries, search, and item detail pages via a global dashboard toggle while strictly enforcing scoped playback with a friendly playback-blocked prompt modal (return to shared item / sign in / close) and hiding the floating status banner during video playback.",
                              "targetAbi":  "12.4.0.0",

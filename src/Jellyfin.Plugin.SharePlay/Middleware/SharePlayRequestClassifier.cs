@@ -141,7 +141,17 @@ public enum SharePlayRequestCategory
     /// Native authentication and Quick Connect initiation/polling routes so viewers clicking Sign In
     /// can transition cleanly to a real Jellyfin account when <c>AllowBrowseOtherItems</c> is enabled.
     /// </summary>
-    AuthenticationFlow = 24
+    AuthenticationFlow = 24,
+
+    /// <summary>
+    /// Scoped Theme Control item themes discovery (<c>GET/HEAD /ThemeControl/Items/{id}/Themes</c>).
+    /// </summary>
+    ThemeControlItemThemesRead = 25,
+
+    /// <summary>
+    /// Scoped Theme Control audio stream (<c>GET/HEAD /ThemeControl/Stream/{themeItemId}</c>).
+    /// </summary>
+    ThemeControlStreamRead = 26
 }
 
 /// <summary>
@@ -315,6 +325,32 @@ public static partial class SharePlayRequestClassifier
         if (path.Equals("/System/Configuration/encoding", StringComparison.OrdinalIgnoreCase))
         {
             return new SharePlayRequestClassification(SharePlayRequestCategory.EncodingSubtitleConfigRead);
+        }
+
+        // 8c. Theme Control plugin read-only assets, config, and scoped theme discovery/streaming
+        if (path.Equals("/ThemeControl/client.js", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/ThemeControl/client.css", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/ThemeControl/Config", StringComparison.OrdinalIgnoreCase))
+        {
+            return new SharePlayRequestClassification(SharePlayRequestCategory.SystemBootstrapRead);
+        }
+
+        var themeControlItemsMatch = ThemeControlItemThemesRouteRegex().Match(path);
+        if (themeControlItemsMatch.Success)
+        {
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.ThemeControlItemThemesRead,
+                ItemId: TryParseGuid(themeControlItemsMatch.Groups["id"].Value),
+                AllowInBrowseMode: true);
+        }
+
+        var themeControlStreamMatch = ThemeControlStreamRouteRegex().Match(path);
+        if (themeControlStreamMatch.Success)
+        {
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.ThemeControlStreamRead,
+                ItemId: TryParseGuid(themeControlStreamMatch.Groups["id"].Value),
+                AllowInBrowseMode: true);
         }
 
         // 9. Self user profile and user avatar
@@ -938,4 +974,10 @@ public static partial class SharePlayRequestClassifier
 
     [GeneratedRegex(@"^/(?:Users/(?<uid>[^/]+)/)?Items/(?<id>[^/]+)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SingleItemRouteRegex();
+
+    [GeneratedRegex(@"^/ThemeControl/Items/(?<id>[^/]+)/Themes/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ThemeControlItemThemesRouteRegex();
+
+    [GeneratedRegex(@"^/ThemeControl/Stream/(?<id>[^/]+)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ThemeControlStreamRouteRegex();
 }
