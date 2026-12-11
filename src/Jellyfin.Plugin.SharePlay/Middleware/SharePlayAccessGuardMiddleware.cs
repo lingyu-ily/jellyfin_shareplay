@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Jellyfin.Plugin.SharePlay.Configuration;
 using Jellyfin.Plugin.SharePlay.Models;
 using Jellyfin.Plugin.SharePlay.Services;
 using MediaBrowser.Common.Net;
@@ -27,6 +28,11 @@ public sealed class SharePlayAccessGuardMiddleware
     /// </summary>
     public const string BlockedHeader = "X-Jellyfin-SharePlay-Blocked";
 
+    /// <summary>
+    /// Response header additionally set when a SharePlay grant attempts to play or stream an item outside its authorized scope.
+    /// </summary>
+    public const string PlaybackBlockedHeader = "X-Jellyfin-SharePlay-Playback-Blocked";
+
     private const string EmptyQueryResultJson = "{\"Items\":[],\"TotalRecordCount\":0,\"StartIndex\":0}";
     private const string EmptyArrayJson = "[]";
     private const string EmptyThemeMediaJson =
@@ -49,12 +55,13 @@ public sealed class SharePlayAccessGuardMiddleware
     }
 
     /// <summary>
-    /// Evaluates incoming requests and enforces single-item isolation for SharePlay sessions.
+    /// Evaluates incoming requests and enforces scoped playback and optional read-only browsing isolation for SharePlay sessions.
     /// </summary>
     public async Task InvokeAsync(
         HttpContext context,
         IShareAccountService accountService,
         IShareLinkService linkService,
+        ISharePlayConfigurationProvider configProvider,
         IServerConfigurationManager serverConfigurationManager,
         IAuthorizationContext authorizationContext,
         ITranscodeManager transcodeManager)
@@ -116,6 +123,7 @@ public sealed class SharePlayAccessGuardMiddleware
         var grant = activeContext.Grant;
         var scope = activeContext.GetEffectiveScope();
         var shareUserId = authInfo.UserId;
+        var allowBrowseOtherItems = configProvider.Current.AllowBrowseOtherItems;
 
         switch (classification.Category)
         {
@@ -124,6 +132,15 @@ public sealed class SharePlayAccessGuardMiddleware
             case SharePlayRequestCategory.PlaybackPing:
                 await _next(context).ConfigureAwait(false);
                 return;
+
+            case SharePlayRequestCategory.AuthenticationFlow:
+                if (allowBrowseOtherItems)
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
 
             case SharePlayRequestCategory.EncodingSubtitleConfigRead:
                 await WriteSanitizedEncodingConfigAsync(context, serverConfigurationManager).ConfigureAwait(false);
@@ -167,6 +184,12 @@ public sealed class SharePlayAccessGuardMiddleware
             case SharePlayRequestCategory.ItemMetadataRead:
                 if (IsUserIdAllowed(classification, shareUserId))
                 {
+                    if (allowBrowseOtherItems)
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
                     var idsToCheck = classification.ItemIds is { Count: > 0 }
                         ? classification.ItemIds
                         : (classification.ItemId.HasValue ? [classification.ItemId.Value] : Array.Empty<Guid>());
@@ -185,7 +208,8 @@ public sealed class SharePlayAccessGuardMiddleware
                 break;
 
             case SharePlayRequestCategory.ItemImageRead:
-                if (classification.ItemId.HasValue && scope.AllowsImage(classification.ItemId.Value))
+                if (allowBrowseOtherItems
+                    || (classification.ItemId.HasValue && scope.AllowsImage(classification.ItemId.Value)))
                 {
                     await _next(context).ConfigureAwait(false);
                     return;
@@ -194,6 +218,17 @@ public sealed class SharePlayAccessGuardMiddleware
                 break;
 
             case SharePlayRequestCategory.ItemChildrenRead:
+                if (allowBrowseOtherItems)
+                {
+                    if (IsUserIdAllowed(classification, shareUserId))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
+                    break;
+                }
+
                 if (scope.ScopeKind == ShareScopeKind.SingleItem)
                 {
                     await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
@@ -211,6 +246,17 @@ public sealed class SharePlayAccessGuardMiddleware
                 break;
 
             case SharePlayRequestCategory.ShowSeasonsRead:
+                if (allowBrowseOtherItems)
+                {
+                    if (IsUserIdAllowed(classification, shareUserId))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
+                    break;
+                }
+
                 if (scope.ScopeKind != ShareScopeKind.Series)
                 {
                     await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
@@ -228,6 +274,17 @@ public sealed class SharePlayAccessGuardMiddleware
                 break;
 
             case SharePlayRequestCategory.ShowEpisodesRead:
+                if (allowBrowseOtherItems)
+                {
+                    if (IsUserIdAllowed(classification, shareUserId))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
+                    break;
+                }
+
                 if (scope.ScopeKind == ShareScopeKind.SingleItem)
                 {
                     await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
@@ -262,6 +319,17 @@ public sealed class SharePlayAccessGuardMiddleware
                 break;
 
             case SharePlayRequestCategory.ShowNextUpRead:
+                if (allowBrowseOtherItems)
+                {
+                    if (IsUserIdAllowed(classification, shareUserId))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
+                    break;
+                }
+
                 if (IsUserIdAllowed(classification, shareUserId)
                     && scope.AllowsShowNextUp(classification.ItemId, classification.ParentId))
                 {
@@ -272,11 +340,42 @@ public sealed class SharePlayAccessGuardMiddleware
                 await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
                 return;
 
+            case SharePlayRequestCategory.BrowseCatalogRead:
+                if (allowBrowseOtherItems && IsUserIdAllowed(classification, shareUserId))
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                break;
+
             case SharePlayRequestCategory.EmptyQueryResult:
+                if (allowBrowseOtherItems && classification.AllowInBrowseMode)
+                {
+                    if (IsUserIdAllowed(classification, shareUserId))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
+                    break;
+                }
+
                 await WriteRawJsonAsync(context, EmptyQueryResultJson).ConfigureAwait(false);
                 return;
 
             case SharePlayRequestCategory.EmptyArrayResult:
+                if (allowBrowseOtherItems && classification.AllowInBrowseMode)
+                {
+                    if (IsUserIdAllowed(classification, shareUserId))
+                    {
+                        await _next(context).ConfigureAwait(false);
+                        return;
+                    }
+
+                    break;
+                }
+
                 await WriteRawJsonAsync(context, EmptyArrayJson).ConfigureAwait(false);
                 return;
 
@@ -300,12 +399,17 @@ public sealed class SharePlayAccessGuardMiddleware
             _ => "此分享連結僅授權觀看指定的單一影片。"
         };
 
+        var errorCode = classification.IsPrimaryPlayback
+            ? "SharePlaybackScopeForbidden"
+            : "ShareScopeForbidden";
+
         await WriteJsonErrorAsync(
             context,
             StatusCodes.Status403Forbidden,
             BlockedHeader,
-            "ShareScopeForbidden",
-            blockedMessage).ConfigureAwait(false);
+            errorCode,
+            blockedMessage,
+            classification.IsPrimaryPlayback ? PlaybackBlockedHeader : null).ConfigureAwait(false);
     }
 
     private static bool IsUserIdAllowed(SharePlayRequestClassification classification, Guid shareUserId)
@@ -499,10 +603,16 @@ public sealed class SharePlayAccessGuardMiddleware
         int statusCode,
         string headerName,
         string errorCode,
-        string message)
+        string message,
+        string? secondaryHeaderName = null)
     {
         context.Response.StatusCode = statusCode;
         context.Response.Headers[headerName] = "true";
+        if (!string.IsNullOrEmpty(secondaryHeaderName))
+        {
+            context.Response.Headers[secondaryHeaderName] = "true";
+        }
+
         context.Response.ContentType = "application/json; charset=utf-8";
         context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
 

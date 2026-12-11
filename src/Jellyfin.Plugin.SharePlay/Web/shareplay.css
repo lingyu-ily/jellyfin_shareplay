@@ -17,16 +17,12 @@
 
 /* =========================================================
    SharePlay Viewer Mode: Keep native item details & player,
-   hide navigation away from the shared video & write controls
+   always hide write/admin controls, and only hide library
+   navigation when strict single-scope isolation is active.
    ========================================================= */
-html.jf-shareplay-mode .mainDrawerButton,
-html.jf-shareplay-mode .headerHomeButton,
-html.jf-shareplay-mode .headerSearchButton,
 html.jf-shareplay-mode .headerUserButton,
 html.jf-shareplay-mode .headerCastButton,
 html.jf-shareplay-mode .headerSyncPlayButton,
-html.jf-shareplay-mode .headerBackButton,
-html.jf-shareplay-mode .mainDrawer,
 html.jf-shareplay-mode [data-action="favorite"],
 html.jf-shareplay-mode [data-action="played"],
 html.jf-shareplay-mode [data-action="edit"],
@@ -36,41 +32,55 @@ html.jf-shareplay-mode [data-action="menu"],
 html.jf-shareplay-mode .btnUserData,
 html.jf-shareplay-mode .btnDownload,
 html.jf-shareplay-mode .btnMoreCommands,
-html.jf-shareplay-mode #similarCollapsible,
-html.jf-shareplay-mode #specialsCollapsible,
-html.jf-shareplay-mode #childrenCollapsible,
-html.jf-shareplay-mode #nextUpCollapsible,
-html.jf-shareplay-mode .similarSection,
-html.jf-shareplay-mode .nextUpSection,
-html.jf-shareplay-mode .jf-shareplay-detail-btn {
+html.jf-shareplay-mode .jf-shareplay-detail-btn,
+html.jf-shareplay-mode .lnkMediaFolder[href*="mypreferences"],
+html.jf-shareplay-mode .navMenuOption[data-itemid="dashboard"],
+html.jf-shareplay-mode .navMenuOption[href*="dashboard"],
+html.jf-shareplay-mode .navMenuOption[href*="mypreferences"],
+html.jf-shareplay-mode .navMenuOption[href*="userprofile"] {
     display: none !important;
 }
 
-/* Disable clickable cross-navigation links on details page while keeping visual info intact */
-html.jf-shareplay-mode .parentName a,
-html.jf-shareplay-mode .itemGenres a,
-html.jf-shareplay-mode .itemStudios a,
-html.jf-shareplay-mode .itemLinks a,
-html.jf-shareplay-mode .personCard a,
-html.jf-shareplay-mode .personCard .cardBox {
+/* Strict isolation mode only (hidden when AllowBrowseOtherItems is disabled) */
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .mainDrawerButton,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .headerHomeButton,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .headerSearchButton,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .headerBackButton,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .mainDrawer,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) #similarCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) #specialsCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) #childrenCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) #nextUpCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .similarSection,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .nextUpSection {
+    display: none !important;
+}
+
+/* Disable clickable cross-navigation links on details page in strict mode */
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .parentName a,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .itemGenres a,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .itemStudios a,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .itemLinks a,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .personCard a,
+html.jf-shareplay-mode:not(.jf-shareplay-browse) .personCard .cardBox {
     pointer-events: none !important;
     cursor: default !important;
 }
 
-/* Re-enable TV Series / Season browsing sections and scoped back navigation for collection shares */
-html.jf-shareplay-mode.jf-shareplay-scope-series #childrenCollapsible,
-html.jf-shareplay-mode.jf-shareplay-scope-season #childrenCollapsible,
-html.jf-shareplay-mode.jf-shareplay-scope-series #nextUpCollapsible,
-html.jf-shareplay-mode.jf-shareplay-scope-series .nextUpSection {
+/* Re-enable TV Series / Season browsing sections and scoped back navigation for strict collection shares */
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-series #childrenCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-season #childrenCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-series #nextUpCollapsible,
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-series .nextUpSection {
     display: block !important;
 }
 
-html.jf-shareplay-mode.jf-shareplay-scope-series:not(.jf-shareplay-on-root) .headerBackButton,
-html.jf-shareplay-mode.jf-shareplay-scope-season:not(.jf-shareplay-on-root) .headerBackButton {
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-series:not(.jf-shareplay-on-root) .headerBackButton,
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-season:not(.jf-shareplay-on-root) .headerBackButton {
     display: inline-flex !important;
 }
 
-html.jf-shareplay-mode.jf-shareplay-scope-series:not(.jf-shareplay-on-root) .parentName a {
+html.jf-shareplay-mode:not(.jf-shareplay-browse).jf-shareplay-scope-series:not(.jf-shareplay-on-root) .parentName a {
     pointer-events: auto !important;
     cursor: pointer !important;
 }
@@ -137,14 +147,16 @@ html.jf-shareplay-mode.jf-shareplay-scope-series:not(.jf-shareplay-on-root) .par
     background: rgba(255, 255, 255, 0.2);
 }
 
-/* Hide viewer status pill when fullscreen video OSD is hidden */
-html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner {
-    opacity: 0.28;
-    transition: opacity 0.2s ease;
+/* In browse mode, move status pill to bottom-right so it never covers the top-right header search button */
+html.jf-shareplay-mode.jf-shareplay-browse:not(.jf-shareplay-in-player) #jf-shareplay-viewer-banner {
+    top: auto;
+    bottom: 16px;
+    right: 16px;
 }
 
-html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner:hover {
-    opacity: 1;
+/* Hide viewer status pill completely while playing video */
+html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner {
+    display: none !important;
 }
 
 /* =========================================================
@@ -312,6 +324,31 @@ html.jf-shareplay-mode.jf-shareplay-in-player #jf-shareplay-viewer-banner:hover 
 
 .jf-sp-btn-secondary:hover {
     background: rgba(255, 255, 255, 0.16);
+}
+
+.jf-sp-btn-outline {
+    background: rgba(0, 164, 220, 0.14);
+    border-color: rgba(0, 164, 220, 0.5);
+    color: #e0f2fe;
+}
+
+.jf-sp-btn-outline:hover {
+    background: rgba(0, 164, 220, 0.28);
+    color: #ffffff;
+}
+
+.jf-sp-playback-modal-card {
+    max-width: 460px;
+}
+
+.jf-sp-playback-modal-msg {
+    margin: 12px 0 22px 0;
+    font-size: 0.94rem;
+    line-height: 1.6;
+}
+
+.jf-sp-playback-actions {
+    flex-wrap: wrap;
 }
 
 .jf-sp-btn-danger {

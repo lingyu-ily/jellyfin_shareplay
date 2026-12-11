@@ -367,6 +367,7 @@ public sealed class SharePlayController : ControllerBase
                 var resolvedScope = redeemedItem is not null
                     ? _linkService.ResolveScopeForItem(redeemedItem)
                     : null;
+                var allowBrowseOtherItems = _configProvider.Current.AllowBrowseOtherItems;
 
                 return Ok(new
                 {
@@ -377,6 +378,8 @@ public sealed class SharePlayController : ControllerBase
                     itemName = result.Link.DisplayTitle,
                     scopeKind = scopeKind.ToString(),
                     allowedNavigationItemIds = FormatNavigationIds(resolvedScope?.NavigationItemIds, result.Grant.AllowedItemId),
+                    allowedPlayableItemIds = FormatNavigationIds(resolvedScope?.PlayableItemIds, result.Grant.AllowedItemId),
+                    allowBrowseOtherItems,
                     shareCode = result.Link.Code,
                     expiresAtUtc = result.Grant.ExpiresAtUtc,
                     baseUrl = basePrefix,
@@ -463,6 +466,8 @@ public sealed class SharePlayController : ControllerBase
             itemName = active.Link.DisplayTitle,
             scopeKind = scope.ScopeKind.ToString(),
             allowedNavigationItemIds = FormatNavigationIds(scope.NavigationItemIds, active.Grant.AllowedItemId),
+            allowedPlayableItemIds = FormatNavigationIds(scope.PlayableItemIds, active.Grant.AllowedItemId),
+            allowBrowseOtherItems = _configProvider.Current.AllowBrowseOtherItems,
             expiresAtUtc = active.Grant.ExpiresAtUtc,
             serverId = _applicationHost.SystemId,
             shareUserId = authInfo.UserId.ToString("N")

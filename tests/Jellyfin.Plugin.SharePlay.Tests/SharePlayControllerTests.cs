@@ -224,6 +224,7 @@ public sealed class SharePlayControllerTests
             ScopeKind = ShareScopeKind.Series,
             RootItemId = seriesId,
             SeriesId = seriesId,
+            PlayableItemIds = new HashSet<Guid> { epId },
             NavigationItemIds = new HashSet<Guid> { seriesId, seasonId, epId },
             IsAvailable = true
         };
@@ -274,10 +275,13 @@ public sealed class SharePlayControllerTests
 
         Assert.True(root.GetProperty("active").GetBoolean());
         Assert.Equal("Series", root.GetProperty("scopeKind").GetString());
+        Assert.True(root.GetProperty("allowBrowseOtherItems").GetBoolean());
         var navIds = root.GetProperty("allowedNavigationItemIds").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Contains(seriesId.ToString("N"), navIds);
         Assert.Contains(seasonId.ToString("N"), navIds);
         Assert.Contains(epId.ToString("N"), navIds);
+        var playIds = root.GetProperty("allowedPlayableItemIds").EnumerateArray().Select(e => e.GetString()).ToList();
+        Assert.Contains(epId.ToString("N"), playIds);
     }
 
     private static SharePlayController CreateController(

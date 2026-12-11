@@ -129,7 +129,19 @@ public enum SharePlayRequestCategory
     /// Sanitized read-only encoding subtitle configuration (<c>GET/HEAD /System/Configuration/encoding</c>).
     /// Exposes only safe subtitle playback flags (such as <c>EnableFallbackFont</c>) without server paths.
     /// </summary>
-    EncodingSubtitleConfigRead = 22
+    EncodingSubtitleConfigRead = 22,
+
+    /// <summary>
+    /// Read-only catalog, library, search, filter, named-entity, playlist-items, or named-entity image endpoint.
+    /// Allowed only when <c>AllowBrowseOtherItems</c> is enabled; blocked in strict single-scope mode.
+    /// </summary>
+    BrowseCatalogRead = 23,
+
+    /// <summary>
+    /// Native authentication and Quick Connect initiation/polling routes so viewers clicking Sign In
+    /// can transition cleanly to a real Jellyfin account when <c>AllowBrowseOtherItems</c> is enabled.
+    /// </summary>
+    AuthenticationFlow = 24
 }
 
 /// <summary>
@@ -143,7 +155,9 @@ public sealed record SharePlayRequestClassification(
     Guid? QueryUserId = null,
     Guid? ParentId = null,
     Guid? SeasonId = null,
-    int? SeasonNumber = null);
+    int? SeasonNumber = null,
+    bool AllowInBrowseMode = false,
+    bool IsPrimaryPlayback = false);
 
 /// <summary>
 /// Pure path, method, and query classifier for SharePlay middleware.
@@ -257,7 +271,8 @@ public static partial class SharePlayRequestClassifier
             {
                 return new SharePlayRequestClassification(
                     SharePlayRequestCategory.ItemPlaybackOrStream,
-                    TryParseGuid(playbackInfoMatch.Groups["id"].Value));
+                    ItemId: TryParseGuid(playbackInfoMatch.Groups["id"].Value),
+                    IsPrimaryPlayback: true);
             }
         }
 
@@ -265,6 +280,23 @@ public static partial class SharePlayRequestClassifier
         if (upperMethod == "POST" && path.Equals("/System/Ping", StringComparison.OrdinalIgnoreCase))
         {
             return new SharePlayRequestClassification(SharePlayRequestCategory.SystemBootstrapRead);
+        }
+
+        // 7b. Native authentication & Quick Connect initiation/polling (never /QuickConnect/Authorize)
+        if (IsAuthenticationFlowRequest(upperMethod, path))
+        {
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.AuthenticationFlow,
+                AllowInBrowseMode: true);
+        }
+
+        // 7c. Non-video media playback routes (Audio streams, LiveStreams, LiveTV) are ALWAYS forbidden,
+        //     tagged as primary playback so the client can surface a friendly prompt when browsing.
+        if (IsForbiddenPrimaryPlaybackRoute(upperMethod, path))
+        {
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.Forbidden,
+                IsPrimaryPlayback: true);
         }
 
         // From here on, only GET/HEAD requests may be allowed.
@@ -326,7 +358,8 @@ public static partial class SharePlayRequestClassifier
         {
             return new SharePlayRequestClassification(
                 SharePlayRequestCategory.ItemPlaybackOrStream,
-                TryParseGuid(videoPlaybackMatch.Groups["id"].Value));
+                ItemId: TryParseGuid(videoPlaybackMatch.Groups["id"].Value),
+                IsPrimaryPlayback: PrimaryVideoStreamRouteRegex().IsMatch(path));
         }
 
         var mediaSegmentsMatch = MediaSegmentsRouteRegex().Match(path);
@@ -337,25 +370,45 @@ public static partial class SharePlayRequestClassifier
                 TryParseGuid(mediaSegmentsMatch.Groups["id"].Value));
         }
 
-        // 12. Item images -> scoped to AllowedImageItemIds
+        // 12. Item images -> scoped to AllowedImageItemIds in strict mode; allowed in browse mode
         var itemImageMatch = ItemImageRouteRegex().Match(path);
         if (itemImageMatch.Success)
         {
             return new SharePlayRequestClassification(
                 SharePlayRequestCategory.ItemImageRead,
-                TryParseGuid(itemImageMatch.Groups["id"].Value));
+                TryParseGuid(itemImageMatch.Groups["id"].Value),
+                AllowInBrowseMode: true);
         }
 
-        // 13. Theme media -> empty AllThemeMediaResult
+        // 12b. Named entity images (Artists, Genres, MusicGenres, Persons, Studios) -> browse mode only
+        if (NamedEntityImageRouteRegex().IsMatch(path))
+        {
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.BrowseCatalogRead,
+                AllowInBrowseMode: true);
+        }
+
+        // 13. Theme media -> always empty AllThemeMediaResult (avoids auto-playing theme audio)
         if (ThemeMediaRouteRegex().IsMatch(path))
         {
             return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyThemeMediaResult);
         }
 
-        // 14. Array-typed extras / latest / trailers / recommendations -> []
-        if (EmptyArrayRouteRegex().IsMatch(path))
+        // 14. Array-typed extras / latest / trailers / recommendations -> [] in strict mode, real data in browse mode
+        var emptyArrayMatch = EmptyArrayRouteRegex().Match(path);
+        if (emptyArrayMatch.Success)
         {
-            return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyArrayResult);
+            if (!TryExtractOptionalRouteGuid(emptyArrayMatch, "uid", out var arrayRouteUserId)
+                || !TryExtractOptionalQueryGuid(query, "userId", out var arrayQueryUserId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.EmptyArrayResult,
+                RouteUserId: arrayRouteUserId,
+                QueryUserId: arrayQueryUserId,
+                AllowInBrowseMode: true);
         }
 
         // 15. TV Show endpoints (Seasons, Episodes, NextUp) -> evaluated strictly against Series/Season scope
@@ -416,35 +469,78 @@ public static partial class SharePlayRequestClassifier
                 ParentId: parentId);
         }
 
-        // 16. QueryResult-typed collections / similar / views / resume -> empty QueryResult
-        if (EmptyQueryResultRouteRegex().IsMatch(path))
+        // 16. QueryResult-typed endpoints that stay empty even in browse mode (theme songs/videos, intros, resume)
+        if (AlwaysEmptyQueryResultRouteRegex().IsMatch(path))
         {
             return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
         }
 
+        // 16b. QueryResult-typed views / similar / filters / genres / studios / persons / artists
+        //      -> empty QueryResult in strict mode, real read-only browse in browse mode
+        var browseEmptyQueryMatch = BrowseCapableEmptyQueryResultRouteRegex().Match(path);
+        if (browseEmptyQueryMatch.Success)
+        {
+            if (!TryExtractOptionalRouteGuid(browseEmptyQueryMatch, "uid", out var viewRouteUserId)
+                || !TryExtractOptionalQueryGuid(query, "userId", out var viewQueryUserId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.EmptyQueryResult,
+                RouteUserId: viewRouteUserId,
+                QueryUserId: viewQueryUserId,
+                AllowInBrowseMode: true);
+        }
+
+        // 16c. Additional read-only catalog/search/entity/playlist-items routes (browse mode only; 403 in strict mode)
+        var browseCatalogMatch = BrowseCatalogRouteRegex().Match(path);
+        if (browseCatalogMatch.Success)
+        {
+            if (!TryExtractOptionalRouteGuid(browseCatalogMatch, "uid", out var catRouteUserId)
+                || !TryExtractOptionalQueryGuid(query, "userId", out var catQueryUserId))
+            {
+                return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
+            }
+
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.BrowseCatalogRead,
+                RouteUserId: catRouteUserId,
+                QueryUserId: catQueryUserId,
+                AllowInBrowseMode: true);
+        }
+
         // 17. Generic /Items or /Users/{uid}/Items list:
-        //     - Reject search queries or BoxSet/Playlist overrides that bypass ParentId in ItemsController
-        //     - Allow Ids=... (one or more valid GUIDs) as ItemMetadataRead
-        //     - Allow ParentId=... as ItemChildrenRead for authorized Series/Season containers
+        //     - In strict mode: reject search queries or BoxSet/Playlist overrides (degrade to empty QueryResult),
+        //       allow Ids=... as ItemMetadataRead, and allow ParentId=... as ItemChildrenRead for authorized containers.
+        //     - In browse mode: allow all read-only /Items queries for the SharePlay user.
         var itemsCollectionMatch = ItemsCollectionRouteRegex().Match(path);
         if (itemsCollectionMatch.Success)
         {
-            var routeUserId = TryParseGuid(itemsCollectionMatch.Groups["uid"].Value);
-            if (!TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
+            if (!TryExtractOptionalRouteGuid(itemsCollectionMatch, "uid", out var routeUserId)
+                || !TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
             {
                 return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
             }
 
             if (HasNonEmptyQueryValue(query, "searchTerm"))
             {
-                return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+                return new SharePlayRequestClassification(
+                    SharePlayRequestCategory.EmptyQueryResult,
+                    RouteUserId: routeUserId,
+                    QueryUserId: queryUserId,
+                    AllowInBrowseMode: true);
             }
 
             if (TryGetQueryValue(query, "Ids", out var rawIds) && !string.IsNullOrWhiteSpace(rawIds))
             {
                 if (HasBoxSetOrPlaylistIncludeItemType(query))
                 {
-                    return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+                    return new SharePlayRequestClassification(
+                        SharePlayRequestCategory.EmptyQueryResult,
+                        RouteUserId: routeUserId,
+                        QueryUserId: queryUserId,
+                        AllowInBrowseMode: true);
                 }
 
                 var parsedIds = TryParseGuidList(rawIds);
@@ -464,14 +560,19 @@ public static partial class SharePlayRequestClassifier
                     RouteUserId: routeUserId,
                     ItemIds: parsedIds,
                     QueryUserId: queryUserId,
-                    ParentId: parentIdWithIds);
+                    ParentId: parentIdWithIds,
+                    AllowInBrowseMode: true);
             }
 
             if (TryGetQueryValue(query, "ParentId", out var rawParentId) && !string.IsNullOrWhiteSpace(rawParentId))
             {
                 if (HasDisallowedChildrenIncludeItemTypes(query))
                 {
-                    return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+                    return new SharePlayRequestClassification(
+                        SharePlayRequestCategory.EmptyQueryResult,
+                        RouteUserId: routeUserId,
+                        QueryUserId: queryUserId,
+                        AllowInBrowseMode: true);
                 }
 
                 var parentId = TryParseGuid(rawParentId);
@@ -482,11 +583,16 @@ public static partial class SharePlayRequestClassifier
                         ItemId: parentId,
                         RouteUserId: routeUserId,
                         QueryUserId: queryUserId,
-                        ParentId: parentId);
+                        ParentId: parentId,
+                        AllowInBrowseMode: true);
                 }
             }
 
-            return new SharePlayRequestClassification(SharePlayRequestCategory.EmptyQueryResult);
+            return new SharePlayRequestClassification(
+                SharePlayRequestCategory.EmptyQueryResult,
+                RouteUserId: routeUserId,
+                QueryUserId: queryUserId,
+                AllowInBrowseMode: true);
         }
 
         // 18. Single item metadata read: /Items/{id} or /Users/{uid}/Items/{id}
@@ -494,8 +600,8 @@ public static partial class SharePlayRequestClassifier
         if (singleItemMatch.Success)
         {
             var itemId = TryParseGuid(singleItemMatch.Groups["id"].Value);
-            var routeUserId = TryParseGuid(singleItemMatch.Groups["uid"].Value);
-            if (!TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
+            if (!TryExtractOptionalRouteGuid(singleItemMatch, "uid", out var routeUserId)
+                || !TryExtractOptionalQueryGuid(query, "userId", out var queryUserId))
             {
                 return new SharePlayRequestClassification(SharePlayRequestCategory.Forbidden);
             }
@@ -506,7 +612,8 @@ public static partial class SharePlayRequestClassifier
                     SharePlayRequestCategory.ItemMetadataRead,
                     ItemId: itemId,
                     RouteUserId: routeUserId,
-                    QueryUserId: queryUserId);
+                    QueryUserId: queryUserId,
+                    AllowInBrowseMode: true);
             }
         }
 
@@ -518,6 +625,57 @@ public static partial class SharePlayRequestClassifier
         return path.Equals("/web", StringComparison.OrdinalIgnoreCase)
                || path.Equals("/web/", StringComparison.OrdinalIgnoreCase)
                || path.Equals("/web/index.html", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAuthenticationFlowRequest(string upperMethod, string path)
+    {
+        if (upperMethod is "GET" or "HEAD")
+        {
+            return path.Equals("/Users/Public", StringComparison.OrdinalIgnoreCase)
+                   || path.Equals("/QuickConnect/Connect", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (upperMethod == "POST")
+        {
+            return path.Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase)
+                   || path.Equals("/Users/AuthenticateWithQuickConnect", StringComparison.OrdinalIgnoreCase)
+                   || path.Equals("/Users/ForgotPassword", StringComparison.OrdinalIgnoreCase)
+                   || path.Equals("/Users/ForgotPassword/Pin", StringComparison.OrdinalIgnoreCase)
+                   || path.Equals("/QuickConnect/Initiate", StringComparison.OrdinalIgnoreCase)
+                   || LegacyUserAuthRegex().IsMatch(path);
+        }
+
+        return false;
+    }
+
+    private static bool IsForbiddenPrimaryPlaybackRoute(string upperMethod, string path)
+    {
+        if (upperMethod is "GET" or "HEAD")
+        {
+            return AudioStreamRouteRegex().IsMatch(path)
+                   || LiveTvStreamRouteRegex().IsMatch(path);
+        }
+
+        return upperMethod == "POST" && LiveStreamLifecycleRouteRegex().IsMatch(path);
+    }
+
+    private static bool TryExtractOptionalRouteGuid(Match match, string groupName, out Guid? parsed)
+    {
+        parsed = null;
+        var group = match.Groups[groupName];
+        if (!group.Success || string.IsNullOrWhiteSpace(group.Value))
+        {
+            return true;
+        }
+
+        var guid = TryParseGuid(group.Value);
+        if (!guid.HasValue)
+        {
+            return false;
+        }
+
+        parsed = guid;
+        return true;
     }
 
     private static bool IsSafeNoOpWrite(string upperMethod, string path)
@@ -715,17 +873,39 @@ public static partial class SharePlayRequestClassifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex VideoPlaybackRouteRegex();
 
+    [GeneratedRegex(
+        @"^/Videos/[^/]+/(?:stream(?:\.[^/]+)?|master\.m3u8|main\.m3u8|live\.m3u8|hls1?/[^/]+/.*)/?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PrimaryVideoStreamRouteRegex();
+
+    [GeneratedRegex(
+        @"^/Audio/[^/]+/(?:stream(?:\.[^/]+)?|universal(?:\.[^/]+)?|master\.m3u8|main\.m3u8|hls1?/[^/]+/.*)/?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AudioStreamRouteRegex();
+
+    [GeneratedRegex(@"^/LiveStreams/(?:Open|Close)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LiveStreamLifecycleRouteRegex();
+
+    [GeneratedRegex(@"^/LiveTv/(?:LiveStreamFiles/.+|LiveRecordings/[^/]+/stream)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LiveTvStreamRouteRegex();
+
+    [GeneratedRegex(@"^/Users/[^/]+/Authenticate/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LegacyUserAuthRegex();
+
     [GeneratedRegex(@"^/MediaSegments/(?<id>[^/]+)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MediaSegmentsRouteRegex();
 
     [GeneratedRegex(@"^/Items/(?<id>[^/]+)/Images(?:/.*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ItemImageRouteRegex();
 
+    [GeneratedRegex(@"^/(?:Artists|Genres|MusicGenres|Persons|Studios)/[^/]+/Images(?:/.*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NamedEntityImageRouteRegex();
+
     [GeneratedRegex(@"^/Items/[^/]+/ThemeMedia/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ThemeMediaRouteRegex();
 
     [GeneratedRegex(
-        @"^/(?:(?:Users/[^/]+/)?Items/(?:Latest|[^/]+/(?:LocalTrailers|SpecialFeatures))|Movies/Recommendations)/?$",
+        @"^/(?:(?:Users/(?<uid>[^/]+)/)?Items/(?:Latest|[^/]+/(?:LocalTrailers|SpecialFeatures))|Movies/Recommendations)/?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EmptyArrayRouteRegex();
 
@@ -739,9 +919,19 @@ public static partial class SharePlayRequestClassifier
     private static partial Regex ShowNextUpRouteRegex();
 
     [GeneratedRegex(
-        @"^/(?:UserViews(?:/GroupingOptions)?|Users/[^/]+/Views|(?:Users/[^/]+/)?Items/[^/]+/(?:Similar|Intros|ThemeSongs|ThemeVideos)|(?:UserItems|Users/[^/]+/Items)/Resume|Shows/Upcoming|Items/Filters2?|Genres|Studios|Persons|MusicGenres|Artists)/?$",
+        @"^/(?:(?:Users/[^/]+/)?Items/[^/]+/(?:Intros|ThemeSongs|ThemeVideos)|(?:UserItems|Users/[^/]+/Items)/Resume)/?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex EmptyQueryResultRouteRegex();
+    private static partial Regex AlwaysEmptyQueryResultRouteRegex();
+
+    [GeneratedRegex(
+        @"^/(?:UserViews(?:/GroupingOptions)?|Users/(?<uid>[^/]+)/Views|(?:Users/(?<uid>[^/]+)/)?Items/[^/]+/Similar|Shows/Upcoming|Items/Filters2?|Genres|Studios|Persons|MusicGenres|Artists)/?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BrowseCapableEmptyQueryResultRouteRegex();
+
+    [GeneratedRegex(
+        @"^/(?:Users/(?<uid>[^/]+)/GroupingOptions|(?:Users/(?<uid>[^/]+)/)?Items/Root|Items/Counts|Items/Suggestions|Users/(?<uid>[^/]+)/Suggestions|(?:Movies|Shows|Albums|Artists|Trailers)/[^/]+/Similar|Items/[^/]+/(?:Ancestors|Collections)|Search/Hints|Trailers|(?:Genres|Studios|Persons|MusicGenres)/[^/]+|Years(?:/[^/]+)?|Artists/(?:AlbumArtists|[^/]+)|Playlists/[^/]+(?:/Items)?|(?:UserItems|Users/(?<uid>[^/]+)/Items)/[^/]+/UserData)/?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BrowseCatalogRouteRegex();
 
     [GeneratedRegex(@"^/(?:Users/(?<uid>[^/]+)/)?Items/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ItemsCollectionRouteRegex();

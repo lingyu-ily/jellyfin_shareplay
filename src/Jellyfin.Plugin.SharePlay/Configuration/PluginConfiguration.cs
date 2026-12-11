@@ -24,6 +24,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool AllowRemoteShareAccess { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether SharePlay viewers can read-only browse other libraries,
+    /// movie/TV lists, search results, and item detail pages while playback remains restricted to the shared scope.
+    /// </summary>
+    public bool AllowBrowseOtherItems { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets a value indicating whether non-administrator logged-in users can create share links.
     /// </summary>
     public bool AllowNonAdminUsersToCreateLinks { get; set; }

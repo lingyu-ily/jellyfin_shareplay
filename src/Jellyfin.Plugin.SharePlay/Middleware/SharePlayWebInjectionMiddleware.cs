@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Jellyfin.Plugin.SharePlay.Configuration;
 using Jellyfin.Plugin.SharePlay.Services;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller;
@@ -39,6 +40,7 @@ public sealed class SharePlayWebInjectionMiddleware
     public async Task InvokeAsync(
         HttpContext context,
         IShareAccountService accountService,
+        ISharePlayConfigurationProvider configProvider,
         IServerConfigurationManager serverConfigurationManager,
         IServerApplicationHost applicationHost)
     {
@@ -100,7 +102,8 @@ public sealed class SharePlayWebInjectionMiddleware
                     html,
                     baseUrl,
                     applicationHost.SystemId,
-                    shareUserId);
+                    shareUserId,
+                    configProvider.Current.AllowBrowseOtherItems);
                 var outputBytes = Encoding.UTF8.GetBytes(injectedHtml);
 
                 context.Response.Headers.Remove(HeaderNames.ETag);
@@ -126,7 +129,8 @@ public sealed class SharePlayWebInjectionMiddleware
         string html,
         string baseUrl,
         string serverId,
-        Guid? shareUserId)
+        Guid? shareUserId,
+        bool allowBrowseOtherItems = true)
     {
         if (string.IsNullOrEmpty(html) || html.Contains(ScriptMarker, StringComparison.OrdinalIgnoreCase))
         {
@@ -139,7 +143,8 @@ public sealed class SharePlayWebInjectionMiddleware
             enabled = true,
             serverId = serverId ?? string.Empty,
             shareUserId = shareUserId.HasValue && shareUserId.Value != Guid.Empty ? shareUserId.Value.ToString("N") : string.Empty,
-            baseUrl = normalizedBaseUrl
+            baseUrl = normalizedBaseUrl,
+            allowBrowseOtherItems
         };
 
         var json = JsonSerializer.Serialize(bootstrapPayload)

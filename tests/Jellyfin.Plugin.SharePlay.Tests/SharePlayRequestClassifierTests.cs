@@ -207,4 +207,80 @@ public sealed class SharePlayRequestClassifierTests
         var result = SharePlayRequestClassifier.Classify("GET", path);
         Assert.Equal(expected, result.Category);
     }
+
+    [Theory]
+    [InlineData("/Search/Hints")]
+    [InlineData("/Items/Suggestions")]
+    [InlineData("/Items/Counts")]
+    [InlineData("/Items/Root")]
+    [InlineData("/Items/11111111222233334444555566667777/Ancestors")]
+    [InlineData("/Items/11111111222233334444555566667777/Collections")]
+    [InlineData("/Movies/11111111222233334444555566667777/Similar")]
+    [InlineData("/Genres/Action")]
+    [InlineData("/Persons/Keanu%20Reeves")]
+    [InlineData("/Persons/Keanu%20Reeves/Images/Primary")]
+    [InlineData("/Years/2024")]
+    [InlineData("/Artists/AlbumArtists")]
+    [InlineData("/Playlists/11111111222233334444555566667777/Items")]
+    [InlineData("/UserItems/11111111222233334444555566667777/UserData")]
+    public void Classify_BrowseCatalogEndpoints_ClassifyAsBrowseCatalogRead(string path)
+    {
+        var result = SharePlayRequestClassifier.Classify("GET", path);
+        Assert.Equal(SharePlayRequestCategory.BrowseCatalogRead, result.Category);
+        Assert.True(result.AllowInBrowseMode);
+    }
+
+    [Theory]
+    [InlineData("/UserViews", true)]
+    [InlineData("/Items/Latest", true)]
+    [InlineData("/Items/11111111222233334444555566667777/Similar", true)]
+    [InlineData("/Items/11111111222233334444555566667777/ThemeMedia", false)]
+    [InlineData("/Items/11111111222233334444555566667777/ThemeSongs", false)]
+    [InlineData("/Items/11111111222233334444555566667777/ThemeVideos", false)]
+    [InlineData("/Items/11111111222233334444555566667777/Intros", false)]
+    [InlineData("/UserItems/Resume", false)]
+    public void Classify_BrowseModeFlag_DistinguishesCatalogFromAlwaysEmptyEndpoints(string path, bool expectedAllowInBrowse)
+    {
+        var result = SharePlayRequestClassifier.Classify("GET", path);
+        Assert.Equal(expectedAllowInBrowse, result.AllowInBrowseMode);
+    }
+
+    [Theory]
+    [InlineData("GET", "/Users/Public")]
+    [InlineData("POST", "/Users/AuthenticateByName")]
+    [InlineData("POST", "/Users/AuthenticateWithQuickConnect")]
+    [InlineData("POST", "/Users/ForgotPassword")]
+    [InlineData("POST", "/QuickConnect/Initiate")]
+    [InlineData("GET", "/QuickConnect/Connect")]
+    public void Classify_AuthenticationFlowRoutes_ClassifyAsAuthenticationFlow(string method, string path)
+    {
+        var result = SharePlayRequestClassifier.Classify(method, path);
+        Assert.Equal(SharePlayRequestCategory.AuthenticationFlow, result.Category);
+        Assert.True(result.AllowInBrowseMode);
+    }
+
+    [Theory]
+    [InlineData("POST", "/QuickConnect/Authorize")]
+    [InlineData("GET", "/Playlists/11111111222233334444555566667777/Users")]
+    [InlineData("GET", "/Playlists/11111111222233334444555566667777/Users/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")]
+    public void Classify_SensitiveQuickConnectAuthorizeAndPlaylistUsers_RemainForbidden(string method, string path)
+    {
+        var result = SharePlayRequestClassifier.Classify(method, path);
+        Assert.Equal(SharePlayRequestCategory.Forbidden, result.Category);
+    }
+
+    [Theory]
+    [InlineData("POST", "/Items/11111111222233334444555566667777/PlaybackInfo", true)]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/stream", true)]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/master.m3u8", true)]
+    [InlineData("GET", "/Audio/11111111222233334444555566667777/stream", true)]
+    [InlineData("POST", "/LiveStreams/Open", true)]
+    [InlineData("GET", "/MediaSegments/11111111222233334444555566667777", false)]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/Trickplay/320/0.jpg", false)]
+    [InlineData("GET", "/Videos/11111111222233334444555566667777/AdditionalParts", false)]
+    public void Classify_PrimaryPlaybackFlag_OnlyTagsActualPlaybackTriggers(string method, string path, bool expectedPrimary)
+    {
+        var result = SharePlayRequestClassifier.Classify(method, path);
+        Assert.Equal(expectedPrimary, result.IsPrimaryPlayback);
+    }
 }

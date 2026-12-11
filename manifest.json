@@ -8,6 +8,14 @@
         "category":  "General",
         "versions":  [
                          {
+                             "version":  "1.0.3.0",
+                             "changelog":  "Allow SharePlay viewers to read-only browse other movies, TV shows, libraries, search, and item detail pages via a global dashboard toggle while strictly enforcing scoped playback with a friendly playback-blocked prompt modal (return to shared item / sign in / close) and hiding the floating status banner during video playback.",
+                             "targetAbi":  "12.4.0.0",
+                             "sourceUrl":  "https://raw.githubusercontent.com/lingyu-ily/jellyfin_shareplay/main/releases/jellyfin-shareplay_1.0.3.0.zip",
+                             "checksum":  "5dd7256f2df6793ab5f86326e7c3626f",
+                             "timestamp":  "2026-12-11T00:03:23Z"
+                         },
+                         {
                              "version":  "1.0.2.0",
                              "changelog":  "Add TV Series and Season sharing support, and fix subtitle playback (ASS/SSA encoding config, PGS/burn-in active encoding cleanup, default Always/chi subtitle preferences with dashboard settings, and multi-version alternate item scope).",
                              "targetAbi":  "12.4.0.0",

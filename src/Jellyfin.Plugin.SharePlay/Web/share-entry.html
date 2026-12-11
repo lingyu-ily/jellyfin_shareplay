@@ -256,6 +256,8 @@
                         itemName: data.itemName || entry.displayTitle || '',
                         scopeKind: data.scopeKind || 'SingleItem',
                         allowedNavigationItemIds: Array.isArray(data.allowedNavigationItemIds) ? data.allowedNavigationItemIds : [data.itemId],
+                        allowedPlayableItemIds: Array.isArray(data.allowedPlayableItemIds) ? data.allowedPlayableItemIds : [data.itemId],
+                        allowBrowseOtherItems: data.allowBrowseOtherItems === true,
                         expiresAtUtc: data.expiresAtUtc,
                         serverId: data.serverId,
                         shareUserId: data.shareUserId

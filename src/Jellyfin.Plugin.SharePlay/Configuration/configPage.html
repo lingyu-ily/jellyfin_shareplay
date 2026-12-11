@@ -16,7 +16,7 @@
                     <div class="verticalSection">
                         <p class="fieldDescription">
                             啟用後，授權使用者可在電影、單集、單一季或整個電視節目詳情頁一鍵建立限時分享連結，讓收到連結的人無需帳號即可直接進入 Jellyfin 原生頁面完整觀看與播放，
-                            並由後端嚴格隔離僅限存取該分享範圍且於過期／撤銷後即時中止播放。
+                            並由後端嚴格控管僅限播放該分享範圍且於過期／撤銷後即時中止播放（可選擇同時開放唯讀瀏覽其他電影、節目與項目詳情頁）。
                         </p>
                     </div>
 
@@ -39,6 +39,14 @@
                             <span>啟用限時影片分享功能 (SharePlay)</span>
                         </label>
                         <div class="fieldDescription">停用後，所有既有分享連結將即時失效並停止發放觀看授權。</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="AllowBrowseOtherItems" type="checkbox" is="emby-checkbox" />
+                            <span>允許分享連結觀看者唯讀瀏覽其他電影、節目與項目頁面</span>
+                        </label>
+                        <div class="fieldDescription">開啟後，透過分享連結進入的使用者可自由瀏覽首頁、電影／節目媒體庫、搜尋與其他項目詳情頁；但仍僅能播放原本分享的影片／季／節目，點擊其他項目播放時將提示僅限觀看原分享內容或前往登入。關閉則恢復嚴格單一分享範圍隔離模式。</div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -355,6 +363,7 @@
                     Dashboard.showLoadingMsg();
                     ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                         page.querySelector('#EnableSharePlay').checked = config.EnableSharePlay !== false;
+                        page.querySelector('#AllowBrowseOtherItems').checked = config.AllowBrowseOtherItems !== false;
                         page.querySelector('#AllowNonAdminUsersToCreateLinks').checked = !!config.AllowNonAdminUsersToCreateLinks;
                         page.querySelector('#DefaultExpirationHours').value = config.DefaultExpirationHours || 24;
                         page.querySelector('#MaxExpirationHours').value = config.MaxExpirationHours || 168;
@@ -404,6 +413,7 @@
 
                     ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                         config.EnableSharePlay = pageEl.querySelector('#EnableSharePlay').checked;
+                        config.AllowBrowseOtherItems = pageEl.querySelector('#AllowBrowseOtherItems').checked;
                         config.AllowNonAdminUsersToCreateLinks = pageEl.querySelector('#AllowNonAdminUsersToCreateLinks').checked;
                         config.DefaultExpirationHours = parseFloat(pageEl.querySelector('#DefaultExpirationHours').value) || 24;
                         config.MaxExpirationHours = parseFloat(pageEl.querySelector('#MaxExpirationHours').value) || 168;

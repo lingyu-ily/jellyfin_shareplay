@@ -8,12 +8,15 @@
 
     var ACTIVE_SESSION_KEY = 'jf_shareplay_active';
     var PREV_CREDS_KEY = 'jf_shareplay_prev_creds';
+    var EXPLICIT_LOGIN_KEY = 'jf_guest_explicit_login';
     var DETAIL_BTN_ID = 'jf-shareplay-detail-btn';
     var MODAL_ID = 'jf-shareplay-modal-overlay';
+    var PLAYBACK_MODAL_ID = 'jf-shareplay-playback-modal';
     var VIEWER_BANNER_ID = 'jf-shareplay-viewer-banner';
     var EXPIRED_OVERLAY_ID = 'jf-shareplay-expired-overlay';
     var EXPIRED_HEADER = 'x-jellyfin-shareplay-expired';
     var BLOCKED_HEADER = 'x-jellyfin-shareplay-blocked';
+    var PLAYBACK_BLOCKED_HEADER = 'x-jellyfin-shareplay-playback-blocked';
 
     var nativeFetch = window.fetch ? window.fetch.bind(window) : null;
     var capabilitiesCache = { key: null, data: null, inFlight: false };
@@ -136,6 +139,23 @@
         return hash.indexOf('/queue') !== -1 || hash.indexOf('#!queue') !== -1;
     }
 
+    function isRestrictedAdminRoute(hashValue) {
+        var hash = (hashValue || window.location.hash || '').toLowerCase();
+        return hash.indexOf('dashboard') !== -1
+            || hash.indexOf('mypreferences') !== -1
+            || hash.indexOf('userprofile') !== -1
+            || hash.indexOf('addserver') !== -1
+            || hash.indexOf('selectserver') !== -1
+            || hash.indexOf('wizard') !== -1;
+    }
+
+    function isBrowseModeEnabled(session) {
+        if (session && typeof session.allowBrowseOtherItems === 'boolean') {
+            return session.allowBrowseOtherItems;
+        }
+        return cfg.allowBrowseOtherItems === true;
+    }
+
     function getEffectiveScopeKind(session) {
         if (!session || !session.scopeKind) {
             return 'SingleItem';
@@ -150,6 +170,17 @@
     function isCollectionScope(session) {
         var kind = getEffectiveScopeKind(session);
         return kind === 'Series' || kind === 'Season';
+    }
+
+    function getRootBackButtonLabel(session) {
+        var kind = getEffectiveScopeKind(session);
+        if (kind === 'Season') {
+            return '返回本季';
+        }
+        if (kind === 'Series') {
+            return '返回節目';
+        }
+        return '返回分享影片';
     }
 
     function isAllowedNavigationItem(session, itemId) {
@@ -173,6 +204,24 @@
         return false;
     }
 
+    function isAllowedPlaybackTarget(session, itemId) {
+        if (!session || !itemId) {
+            return false;
+        }
+        var normalizedTarget = normalizeId(itemId);
+        if (!normalizedTarget) {
+            return false;
+        }
+        if (Array.isArray(session.allowedPlayableItemIds)) {
+            for (var i = 0; i < session.allowedPlayableItemIds.length; i++) {
+                if (normalizeId(session.allowedPlayableItemIds[i]) === normalizedTarget) {
+                    return true;
+                }
+            }
+        }
+        return isAllowedNavigationItem(session, itemId);
+    }
+
     function buildRootDetailsHash(session) {
         var serverId = (session && session.serverId) || cfg.serverId || '';
         return '#/details?id=' + encodeURIComponent(session.itemId)
@@ -185,15 +234,18 @@
         root.classList.toggle('jf-shareplay-scope-series', kind === 'Series');
         root.classList.toggle('jf-shareplay-scope-season', kind === 'Season');
         root.classList.toggle('jf-shareplay-on-root', !!onRoot);
+        root.classList.toggle('jf-shareplay-browse', isBrowseModeEnabled(session));
     }
 
     function clearViewerModeClasses() {
+        closePlaybackBlockedModal();
         document.documentElement.classList.remove(
             'jf-shareplay-mode',
             'jf-shareplay-in-player',
             'jf-shareplay-scope-series',
             'jf-shareplay-scope-season',
-            'jf-shareplay-on-root'
+            'jf-shareplay-on-root',
+            'jf-shareplay-browse'
         );
     }
 
@@ -307,11 +359,136 @@
         window.location.assign(buildApiUrl('/web/index.html'));
     }
 
+    function closePlaybackBlockedModal() {
+        var existing = document.getElementById(PLAYBACK_MODAL_ID);
+        if (existing && existing.parentNode) {
+            existing.parentNode.removeChild(existing);
+        }
+    }
+
+    function navigateToNativeLoginFromShare() {
+        closePlaybackBlockedModal();
+        stopAllActiveMedia();
+        if (countdownIntervalId) {
+            clearInterval(countdownIntervalId);
+            countdownIntervalId = null;
+        }
+        var serverId = (activeViewerSession && activeViewerSession.serverId) || cfg.serverId || '';
+        try {
+            window.sessionStorage.setItem(EXPLICIT_LOGIN_KEY, '1');
+        } catch (_) {
+            // Ignore storage errors
+        }
+        clearSharePlayCredentials(false);
+        activeViewerSession = null;
+        clearViewerModeClasses();
+        var banner = document.getElementById(VIEWER_BANNER_ID);
+        if (banner && banner.parentNode) {
+            banner.parentNode.removeChild(banner);
+        }
+        var loginHash = '#/login.html' + (serverId ? '?serverid=' + encodeURIComponent(serverId) : '');
+        var loginUrl = buildApiUrl('/web/index.html' + loginHash);
+        window.location.hash = loginHash;
+        if (typeof window.location.assign === 'function') {
+            window.location.assign(loginUrl);
+        }
+        if (typeof window.location.reload === 'function') {
+            window.location.reload();
+        }
+    }
+
+    function showPlaybackBlockedModal() {
+        if (!activeViewerSession || expiredHandled) {
+            return;
+        }
+        if (document.getElementById(PLAYBACK_MODAL_ID)) {
+            return;
+        }
+
+        var overlay = document.createElement('div');
+        overlay.id = PLAYBACK_MODAL_ID;
+        overlay.className = 'jf-sp-modal-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'jf-sp-playback-modal-title');
+
+        var card = document.createElement('div');
+        card.className = 'jf-sp-modal-card jf-sp-playback-modal-card';
+
+        var title = document.createElement('h2');
+        title.id = 'jf-sp-playback-modal-title';
+        title.className = 'jf-sp-modal-title';
+        title.textContent = '此分享連結僅授權播放指定內容';
+
+        var shareTitle = activeViewerSession.itemName || '原分享內容';
+        var msg = document.createElement('p');
+        msg.className = 'jf-sp-modal-subtitle jf-sp-playback-modal-msg';
+        msg.textContent = '您目前正在透過限時分享連結瀏覽媒體庫，僅可播放「' + shareTitle + '」。若需觀看其他電影或節目，請登入帳號。';
+
+        var actions = document.createElement('div');
+        actions.className = 'jf-sp-actions jf-sp-playback-actions';
+
+        var closeModalAndRecover = function () {
+            closePlaybackBlockedModal();
+            if (isVideoPlayerRoute() && activeViewerSession && activeViewerSession.itemId) {
+                if (window.history && typeof window.history.back === 'function' && window.history.length > 1) {
+                    window.history.back();
+                } else {
+                    window.location.hash = buildRootDetailsHash(activeViewerSession);
+                }
+            }
+        };
+
+        var closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'jf-sp-btn jf-sp-btn-secondary jf-sp-playback-close-btn';
+        closeBtn.textContent = '關閉';
+        closeBtn.addEventListener('click', closeModalAndRecover);
+
+        var loginBtn = document.createElement('button');
+        loginBtn.type = 'button';
+        loginBtn.className = 'jf-sp-btn jf-sp-btn-outline jf-sp-playback-login-btn';
+        loginBtn.textContent = '前往登入';
+        loginBtn.addEventListener('click', navigateToNativeLoginFromShare);
+
+        var backToSharedBtn = document.createElement('button');
+        backToSharedBtn.type = 'button';
+        backToSharedBtn.className = 'jf-sp-btn jf-sp-btn-primary jf-sp-playback-return-btn';
+        var kind = getEffectiveScopeKind(activeViewerSession);
+        backToSharedBtn.textContent = kind === 'Season'
+            ? '回到分享本季'
+            : (kind === 'Series' ? '回到分享節目' : '回到分享影片');
+        backToSharedBtn.addEventListener('click', function () {
+            closePlaybackBlockedModal();
+            if (activeViewerSession && activeViewerSession.itemId) {
+                window.location.hash = buildRootDetailsHash(activeViewerSession);
+            }
+        });
+
+        actions.appendChild(closeBtn);
+        actions.appendChild(loginBtn);
+        actions.appendChild(backToSharedBtn);
+
+        card.appendChild(title);
+        card.appendChild(msg);
+        card.appendChild(actions);
+        overlay.appendChild(card);
+
+        overlay.addEventListener('click', function (event) {
+            if (event.target === overlay) {
+                closeModalAndRecover();
+            }
+        });
+
+        (document.body || document.documentElement).appendChild(overlay);
+    }
+
     function showExpiredOverlay(reasonText) {
         if (expiredHandled) {
             return;
         }
         expiredHandled = true;
+        closePlaybackBlockedModal();
         stopAllActiveMedia();
         if (countdownIntervalId) {
             clearInterval(countdownIntervalId);
@@ -384,14 +561,27 @@
         }
         document.documentElement.classList.remove('jf-shareplay-in-player');
 
+        var currentItemId = parseDetailsItemIdFromHash();
+        var onRoot = !!(currentItemId && normalizeId(currentItemId) === normalizeId(activeViewerSession.itemId));
+
+        if (isBrowseModeEnabled(activeViewerSession)) {
+            if (isRestrictedAdminRoute()) {
+                applyViewerScopeClasses(activeViewerSession, false);
+                if (window.location.hash !== '#/home.html') {
+                    window.location.hash = '#/home.html';
+                }
+                return;
+            }
+            applyViewerScopeClasses(activeViewerSession, onRoot);
+            return;
+        }
+
         if (isCollectionScope(activeViewerSession) && isQueueRoute()) {
             applyViewerScopeClasses(activeViewerSession, false);
             return;
         }
 
-        var currentItemId = parseDetailsItemIdFromHash();
         if (currentItemId && isAllowedNavigationItem(activeViewerSession, currentItemId)) {
-            var onRoot = normalizeId(currentItemId) === normalizeId(activeViewerSession.itemId);
             applyViewerScopeClasses(activeViewerSession, onRoot);
             return;
         }
@@ -443,10 +633,10 @@
 
         var rootBtnEl = banner.querySelector('.jf-sp-root-btn');
         if (rootBtnEl) {
-            var showRootBtn = isCollectionScope(activeViewerSession)
+            var showRootBtn = (isBrowseModeEnabled(activeViewerSession) || isCollectionScope(activeViewerSession))
                 && !document.documentElement.classList.contains('jf-shareplay-on-root');
             rootBtnEl.style.display = showRootBtn ? '' : 'none';
-            rootBtnEl.textContent = getEffectiveScopeKind(activeViewerSession) === 'Season' ? '返回本季' : '返回節目';
+            rootBtnEl.textContent = getRootBackButtonLabel(activeViewerSession);
         }
 
         var textEl = banner.querySelector('.jf-sp-banner-text');
@@ -504,6 +694,12 @@
                     allowedNavigationItemIds: Array.isArray(status.allowedNavigationItemIds)
                         ? status.allowedNavigationItemIds
                         : [status.itemId],
+                    allowedPlayableItemIds: Array.isArray(status.allowedPlayableItemIds)
+                        ? status.allowedPlayableItemIds
+                        : [status.itemId],
+                    allowBrowseOtherItems: typeof status.allowBrowseOtherItems === 'boolean'
+                        ? status.allowBrowseOtherItems
+                        : (cfg.allowBrowseOtherItems === true),
                     expiresAtUtc: status.expiresAtUtc,
                     serverId: status.serverId || cfg.serverId,
                     shareUserId: status.shareUserId || cfg.shareUserId
@@ -515,6 +711,183 @@
             .catch(function () {
                 // Keep existing stored state if transient network hiccup occurs
             });
+    }
+
+    function elementMatches(el, selector) {
+        if (!el || el.nodeType !== 1) {
+            return false;
+        }
+        if (typeof el.matches === 'function') {
+            return el.matches(selector);
+        }
+        return false;
+    }
+
+    function elementClosest(el, selector) {
+        if (!el || el.nodeType !== 1) {
+            return null;
+        }
+        if (typeof el.closest === 'function') {
+            return el.closest(selector);
+        }
+        return null;
+    }
+
+    function parseItemIdFromHref(href) {
+        if (!href) {
+            return null;
+        }
+        var qIndex = href.indexOf('?');
+        if (qIndex < 0) {
+            return null;
+        }
+        try {
+            var params = new URLSearchParams(href.slice(qIndex + 1));
+            var id = params.get('id') || params.get('Id');
+            return id ? id.trim() : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function findPlayTriggerClickable(target) {
+        if (!target || target.nodeType !== 1) {
+            return null;
+        }
+
+        if (elementClosest(target, '#' + PLAYBACK_MODAL_ID)
+            || elementClosest(target, '#' + VIEWER_BANNER_ID)
+            || elementClosest(target, '#' + EXPIRED_OVERLAY_ID)
+            || elementClosest(target, '#' + MODAL_ID)) {
+            return null;
+        }
+
+        if (isVideoPlayerRoute()
+            || elementClosest(target, '.videoOsdBottom, .osdControls, .videoPlayerContainer')) {
+            return null;
+        }
+
+        var clickable = elementClosest(
+            target,
+            'button, a, [role="button"], [data-action], .cardOverlayFab-primary, .btnPlay, .btnResume, .btnPlayTrailer, .btnShuffle, .playButton'
+        );
+        if (!clickable) {
+            return null;
+        }
+
+        var action = (clickable.getAttribute('data-action') || '').toLowerCase();
+        if (action === 'play'
+            || action === 'resume'
+            || action === 'playallfromhere'
+            || action === 'shuffle'
+            || action === 'instantmix'
+            || action === 'playtrailer') {
+            return clickable;
+        }
+
+        if (elementMatches(clickable, '.btnPlay, .btnResume, .btnPlayTrailer, .btnShuffle, .cardOverlayFab-primary, .playButton')) {
+            return clickable;
+        }
+
+        if (elementClosest(clickable, '.cardOverlayContainer, .mainDetailButtons, .detailButton, .listItem, .chapterCard, .MuiCard-root')
+            && typeof clickable.querySelector === 'function') {
+            var iconEl = clickable.querySelector('.material-icons, .material-symbols-outlined, .detailButton-icon');
+            if (iconEl) {
+                var iconText = (iconEl.textContent || '').trim().toLowerCase();
+                if (iconText === 'play_arrow'
+                    || iconText === 'play_circle'
+                    || iconText === 'play_circle_filled'
+                    || iconText === 'shuffle') {
+                    return clickable;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    function resolvePlayTriggerItemId(clickable) {
+        if (!clickable) {
+            return null;
+        }
+
+        // 1. Prefer nearest explicit data-id / data-itemid on the button, card, or list item
+        var idHost = elementClosest(clickable, '[data-id], [data-itemid]');
+        if (idHost) {
+            var directId = idHost.getAttribute('data-id') || idHost.getAttribute('data-itemid');
+            if (directId && directId.trim()) {
+                return directId.trim();
+            }
+        }
+
+        // 2. If inside a card or list item, check its link href instead of falling back to the page's details hash
+        var cardOrRow = elementClosest(clickable, '.card, .listItem, .MuiCard-root');
+        if (cardOrRow && typeof cardOrRow.querySelector === 'function') {
+            var link = cardOrRow.querySelector('a[href*="id="]');
+            var fromHref = link ? parseItemIdFromHref(link.getAttribute('href')) : null;
+            return fromHref;
+        }
+
+        // 3. Otherwise (main details page controls / chapter cards), use the active details page item ID
+        return parseDetailsItemIdFromHash();
+    }
+
+    function installViewerPlaybackInterceptor() {
+        if (document.__jfSharePlayClickGuardInstalled) {
+            return;
+        }
+        document.__jfSharePlayClickGuardInstalled = true;
+
+        document.addEventListener('click', function (event) {
+            if (!activeViewerSession || expiredHandled || !isBrowseModeEnabled(activeViewerSession)) {
+                return;
+            }
+            var target = event && event.target;
+            var clickable = findPlayTriggerClickable(target);
+            if (!clickable) {
+                return;
+            }
+
+            var targetItemId = resolvePlayTriggerItemId(clickable);
+            if (!isAllowedPlaybackTarget(activeViewerSession, targetItemId)) {
+                if (typeof event.preventDefault === 'function') {
+                    event.preventDefault();
+                }
+                if (typeof event.stopPropagation === 'function') {
+                    event.stopPropagation();
+                }
+                if (typeof event.stopImmediatePropagation === 'function') {
+                    event.stopImmediatePropagation();
+                }
+                showPlaybackBlockedModal();
+            }
+        }, true);
+
+        document.addEventListener('keydown', function (event) {
+            if (event && event.key === 'Escape' && document.getElementById(PLAYBACK_MODAL_ID)) {
+                closePlaybackBlockedModal();
+            }
+        });
+    }
+
+    function handleBlockedResponse(isPlaybackBlocked) {
+        if (!activeViewerSession || !activeViewerSession.itemId || expiredHandled) {
+            return;
+        }
+        if (isBrowseModeEnabled(activeViewerSession)) {
+            if (isPlaybackBlocked) {
+                if (isVideoPlayerRoute()) {
+                    stopAllActiveMedia();
+                }
+                showPlaybackBlockedModal();
+            }
+            return;
+        }
+
+        var curId = parseDetailsItemIdFromHash();
+        if (curId && normalizeId(curId) !== normalizeId(activeViewerSession.itemId)) {
+            window.location.hash = buildRootDetailsHash(activeViewerSession);
+        }
     }
 
     function installExpirationNetworkHooks() {
@@ -529,12 +902,9 @@
                             showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
                         } else if (response && response.status === 403
                             && response.headers
-                            && response.headers.get(BLOCKED_HEADER) === 'true'
-                            && activeViewerSession && activeViewerSession.itemId && !expiredHandled) {
-                            var curId = parseDetailsItemIdFromHash();
-                            if (curId && normalizeId(curId) !== normalizeId(activeViewerSession.itemId)) {
-                                window.location.hash = buildRootDetailsHash(activeViewerSession);
-                            }
+                            && response.headers.get(BLOCKED_HEADER) === 'true') {
+                            var isPlaybackBlocked = response.headers.get(PLAYBACK_BLOCKED_HEADER) === 'true';
+                            handleBlockedResponse(isPlaybackBlocked);
                         }
                     } catch (_) {
                         // Ignore
@@ -554,12 +924,9 @@
                         if (this.status === 401 && this.getResponseHeader(EXPIRED_HEADER) === 'true') {
                             showExpiredOverlay('此限時分享連結已過期或已被撤銷。');
                         } else if (this.status === 403
-                            && this.getResponseHeader(BLOCKED_HEADER) === 'true'
-                            && activeViewerSession && activeViewerSession.itemId && !expiredHandled) {
-                            var curId = parseDetailsItemIdFromHash();
-                            if (curId && normalizeId(curId) !== normalizeId(activeViewerSession.itemId)) {
-                                window.location.hash = buildRootDetailsHash(activeViewerSession);
-                            }
+                            && this.getResponseHeader(BLOCKED_HEADER) === 'true') {
+                            var isPlaybackBlocked = this.getResponseHeader(PLAYBACK_BLOCKED_HEADER) === 'true';
+                            handleBlockedResponse(isPlaybackBlocked);
                         }
                     } catch (_) {
                         // Ignore
@@ -1171,6 +1538,7 @@
     }
 
     installExpirationNetworkHooks();
+    installViewerPlaybackInterceptor();
     window.addEventListener('hashchange', scheduleSync);
     window.addEventListener('popstate', scheduleSync);
 

@@ -35,4 +35,20 @@ public sealed class SharePlayWebInjectionMiddlewareTests
         Assert.Contains("id=\"jellyfin-guest-visit-bootstrap\"", result);
         Assert.Contains("id=\"jellyfin-shareplay-bootstrap\"", result);
     }
+
+    [Theory]
+    [InlineData(true, "\"allowBrowseOtherItems\":true")]
+    [InlineData(false, "\"allowBrowseOtherItems\":false")]
+    public void InjectAssets_EmitsAllowBrowseOtherItemsFlag(bool allowBrowse, string expectedFragment)
+    {
+        var html = "<!DOCTYPE html><html><head></head><body></body></html>";
+        var result = SharePlayWebInjectionMiddleware.InjectAssets(
+            html,
+            string.Empty,
+            "server-123",
+            Guid.NewGuid(),
+            allowBrowse);
+
+        Assert.Contains(expectedFragment, result);
+    }
 }

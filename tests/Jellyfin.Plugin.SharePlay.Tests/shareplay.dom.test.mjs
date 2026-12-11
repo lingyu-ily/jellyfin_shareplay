@@ -82,7 +82,20 @@ function createFakeElement(tagName = 'div') {
                 fn(event);
             }
         },
-        closest() { return null; },
+        matches(selectorList) {
+            return selectorList.split(',').map((s) => s.trim()).filter(Boolean)
+                .some((sel) => matchesSimpleSelector(this, sel));
+        },
+        closest(selectorList) {
+            let cur = this;
+            while (cur && cur.nodeType === 1) {
+                if (cur.matches(selectorList)) {
+                    return cur;
+                }
+                cur = cur.parentNode;
+            }
+            return null;
+        },
         querySelector(selector) {
             return findAll(this, selector)[0] ?? null;
         },
@@ -94,6 +107,27 @@ function createFakeElement(tagName = 'div') {
 }
 
 function matchesSimpleSelector(el, selector) {
+    if (!el || el.nodeType !== 1) return false;
+    // Support basic compound tag/class/id/attr selectors used in shareplay.js
+    const attrContains = selector.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)\*="([^"]+)"\]$/i);
+    if (attrContains) {
+        const [, tag, attr, needle] = attrContains;
+        if (tag && el.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+        const val = el.getAttribute(attr);
+        return typeof val === 'string' && val.includes(needle);
+    }
+    const attrExact = selector.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)="([^"]+)"\]$/i);
+    if (attrExact) {
+        const [, tag, attr, expected] = attrExact;
+        if (tag && el.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+        return el.getAttribute(attr) === expected;
+    }
+    const attrPresence = selector.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)\]$/i);
+    if (attrPresence) {
+        const [, tag, attr] = attrPresence;
+        if (tag && el.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+        return el.getAttribute(attr) !== null;
+    }
     if (selector.startsWith('#')) return el.id === selector.slice(1);
     if (selector.startsWith('.')) return el.classList.contains(selector.slice(1));
     return el.tagName.toLowerCase() === selector.toLowerCase();
@@ -123,11 +157,12 @@ function createStorage(initial = {}) {
     };
 }
 
-function createSandbox({ hash, localStorageData = {}, sessionStorageData = {}, fetchImpl }) {
+function createSandbox({ hash, localStorageData = {}, sessionStorageData = {}, fetchImpl, allowBrowseOtherItems = false }) {
     const documentElement = createFakeElement('html');
     const body = createFakeElement('body');
     documentElement.appendChild(body);
     const windowListeners = new Map();
+    const docListeners = new Map();
 
     const document = {
         readyState: 'complete',
@@ -138,14 +173,27 @@ function createSandbox({ hash, localStorageData = {}, sessionStorageData = {}, f
         getElementById: (id) => findAll(documentElement, '#' + id)[0] ?? null,
         querySelector: (sel) => findAll(documentElement, sel)[0] ?? null,
         querySelectorAll: (sel) => findAll(documentElement, sel),
-        addEventListener() {}
+        addEventListener(type, fn) {
+            if (!docListeners.has(type)) docListeners.set(type, []);
+            docListeners.get(type).push(fn);
+        },
+        dispatchEvent(type, event = {}) {
+            event.defaultPrevented = false;
+            event.preventDefault = () => { event.defaultPrevented = true; };
+            event.stopPropagation = () => {};
+            event.stopImmediatePropagation = () => {};
+            for (const fn of docListeners.get(type) ?? []) fn(event);
+            return event;
+        }
     };
 
     const location = {
         origin: 'https://media.example.com',
         hash,
         assignedTo: null,
-        assign(url) { this.assignedTo = url; }
+        reloaded: false,
+        assign(url) { this.assignedTo = url; },
+        reload() { this.reloaded = true; }
     };
 
     const windowObj = {
@@ -170,7 +218,8 @@ function createSandbox({ hash, localStorageData = {}, sessionStorageData = {}, f
             enabled: true,
             serverId: 'srv1',
             shareUserId: 'shareuser1111',
-            baseUrl: ''
+            baseUrl: '',
+            allowBrowseOtherItems
         }
     };
     windowObj.window = windowObj;
@@ -532,4 +581,227 @@ test('Viewer mode for Season scope redirects parent Series navigation back to Se
     location.hash = `#/details?id=${seriesId}&serverId=srv1`;
     windowObj.dispatchEvent('hashchange');
     assert.equal(location.hash, `#/details?id=${seasonId}&serverId=srv1`);
+});
+
+test('Browse mode allows navigating Home/Libraries/Other items, hides banner in player, and redirects restricted admin routes', async () => {
+    const sharedMovieId = '11111111222233334444555566667777';
+    const otherMovieId = '99999999888877776666555544443333';
+    const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+
+    const { sandbox, windowObj, document, location } = createSandbox({
+        hash: `#/details?id=${sharedMovieId}&serverId=srv1`,
+        allowBrowseOtherItems: true,
+        localStorageData: {
+            jellyfin_credentials: JSON.stringify({
+                Servers: [{ Id: 'srv1', UserId: 'shareuser1111', AccessToken: 'browse-token' }]
+            })
+        },
+        sessionStorageData: {
+            jf_shareplay_active: JSON.stringify({
+                shareCode: 'BrowseCode01',
+                itemId: sharedMovieId,
+                itemName: 'Dune',
+                scopeKind: 'SingleItem',
+                allowedNavigationItemIds: [sharedMovieId],
+                allowedPlayableItemIds: [sharedMovieId],
+                allowBrowseOtherItems: true,
+                expiresAtUtc: futureIso,
+                serverId: 'srv1',
+                shareUserId: 'shareuser1111'
+            })
+        },
+        fetchImpl: async (url) => {
+            if (url.endsWith('/SharePlay/Public/SessionStatus')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    json: async () => ({
+                        active: true,
+                        shareCode: 'BrowseCode01',
+                        itemId: sharedMovieId,
+                        itemName: 'Dune',
+                        scopeKind: 'SingleItem',
+                        allowedNavigationItemIds: [sharedMovieId],
+                        allowedPlayableItemIds: [sharedMovieId],
+                        allowBrowseOtherItems: true,
+                        expiresAtUtc: futureIso,
+                        serverId: 'srv1',
+                        shareUserId: 'shareuser1111'
+                    })
+                };
+            }
+            return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+        }
+    });
+
+    vm.runInContext(scriptSource, sandbox);
+    await new Promise((r) => setImmediate(r));
+
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-mode'));
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-browse'));
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-on-root'));
+    const rootBtn = document.querySelector('.jf-sp-root-btn');
+    assert.equal(rootBtn.style.display, 'none');
+
+    // Navigate to Home -> stays on Home and shows "返回分享影片"
+    location.hash = '#/home.html';
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, '#/home.html');
+    assert.ok(!document.documentElement.classList.contains('jf-shareplay-on-root'));
+    assert.equal(rootBtn.style.display, '');
+    assert.equal(rootBtn.textContent, '返回分享影片');
+
+    // Navigate to another Movie details page -> stays on other movie
+    location.hash = `#/details?id=${otherMovieId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, `#/details?id=${otherMovieId}&serverId=srv1`);
+
+    // Enter video player route -> adds jf-shareplay-in-player (CSS hides banner completely)
+    location.hash = '#/video';
+    windowObj.dispatchEvent('hashchange');
+    assert.ok(document.documentElement.classList.contains('jf-shareplay-in-player'));
+
+    // Exit video player -> removes jf-shareplay-in-player
+    location.hash = '#/movies.html';
+    windowObj.dispatchEvent('hashchange');
+    assert.ok(!document.documentElement.classList.contains('jf-shareplay-in-player'));
+    assert.equal(location.hash, '#/movies.html');
+
+    // Restricted admin route -> redirected to #/home.html
+    location.hash = '#/dashboard';
+    windowObj.dispatchEvent('hashchange');
+    assert.equal(location.hash, '#/home.html');
+});
+
+test('Browse mode intercepts Play on non-shared items, allows shared item Play, and supports modal return/login actions', async () => {
+    const sharedMovieId = '11111111222233334444555566667777';
+    const otherMovieId = '99999999888877776666555544443333';
+    const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+
+    const { sandbox, windowObj, document, body, location } = createSandbox({
+        hash: `#/details?id=${sharedMovieId}&serverId=srv1`,
+        allowBrowseOtherItems: true,
+        localStorageData: {
+            jellyfin_credentials: JSON.stringify({
+                Servers: [{ Id: 'srv1', UserId: 'shareuser1111', AccessToken: 'browse-token' }]
+            })
+        },
+        sessionStorageData: {
+            jf_shareplay_active: JSON.stringify({
+                shareCode: 'BrowseCode02',
+                itemId: sharedMovieId,
+                itemName: 'Spirited Away',
+                scopeKind: 'SingleItem',
+                allowedNavigationItemIds: [sharedMovieId],
+                allowedPlayableItemIds: [sharedMovieId],
+                allowBrowseOtherItems: true,
+                expiresAtUtc: futureIso,
+                serverId: 'srv1',
+                shareUserId: 'shareuser1111'
+            })
+        },
+        fetchImpl: async (url) => {
+            if (url.endsWith('/SharePlay/Public/SessionStatus')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    json: async () => ({
+                        active: true,
+                        shareCode: 'BrowseCode02',
+                        itemId: sharedMovieId,
+                        itemName: 'Spirited Away',
+                        scopeKind: 'SingleItem',
+                        allowedNavigationItemIds: [sharedMovieId],
+                        allowedPlayableItemIds: [sharedMovieId],
+                        allowBrowseOtherItems: true,
+                        expiresAtUtc: futureIso,
+                        serverId: 'srv1',
+                        shareUserId: 'shareuser1111'
+                    })
+                };
+            }
+            return {
+                ok: false,
+                status: 403,
+                headers: {
+                    get: (h) => {
+                        const lower = h.toLowerCase();
+                        if (lower === 'x-jellyfin-shareplay-blocked') return 'true';
+                        if (lower === 'x-jellyfin-shareplay-playback-blocked') return 'true';
+                        return null;
+                    }
+                },
+                json: async () => ({ error: 'SharePlaybackScopeForbidden' })
+            };
+        }
+    });
+
+    // Main play button on current details page
+    const mainButtons = createFakeElement('div');
+    mainButtons.className = 'mainDetailButtons';
+    const mainPlayBtn = createFakeElement('button');
+    mainPlayBtn.className = 'btnPlay';
+    mainPlayBtn.setAttribute('data-action', 'play');
+    mainButtons.appendChild(mainPlayBtn);
+    body.appendChild(mainButtons);
+
+    // Similar movie card inside details page (foreign item)
+    const similarCard = createFakeElement('div');
+    similarCard.className = 'card';
+    similarCard.setAttribute('data-id', otherMovieId);
+    const similarPlayBtn = createFakeElement('button');
+    similarPlayBtn.className = 'cardOverlayFab-primary';
+    similarPlayBtn.setAttribute('data-action', 'play');
+    similarCard.appendChild(similarPlayBtn);
+    body.appendChild(similarCard);
+
+    vm.runInContext(scriptSource, sandbox);
+    await new Promise((r) => setImmediate(r));
+
+    // 1. Clicking Play on the shared movie itself -> NOT intercepted
+    const allowedClick = document.dispatchEvent('click', { target: mainPlayBtn });
+    assert.equal(allowedClick.defaultPrevented, false);
+    assert.equal(document.getElementById('jf-shareplay-playback-modal'), null);
+
+    // 2. Clicking Play on a foreign similar card -> intercepted & opens modal
+    const foreignCardClick = document.dispatchEvent('click', { target: similarPlayBtn });
+    assert.equal(foreignCardClick.defaultPrevented, true);
+    const modal = document.getElementById('jf-shareplay-playback-modal');
+    assert.ok(modal, 'Expected playback blocked modal to appear for foreign card');
+    assert.ok(modal.querySelector('.jf-sp-playback-modal-msg').textContent.includes('Spirited Away'));
+
+    // Close modal
+    modal.querySelector('.jf-sp-playback-close-btn').dispatch('click');
+    assert.equal(document.getElementById('jf-shareplay-playback-modal'), null);
+
+    // 3. Navigate to foreign movie details page and click main Play -> intercepted
+    location.hash = `#/details?id=${otherMovieId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    const foreignMainClick = document.dispatchEvent('click', { target: mainPlayBtn });
+    assert.equal(foreignMainClick.defaultPrevented, true);
+    const modal2 = document.getElementById('jf-shareplay-playback-modal');
+    assert.ok(modal2);
+
+    // Click "回到分享影片" -> closes modal and jumps back to shared movie
+    modal2.querySelector('.jf-sp-playback-return-btn').dispatch('click');
+    assert.equal(document.getElementById('jf-shareplay-playback-modal'), null);
+    assert.equal(location.hash, `#/details?id=${sharedMovieId}&serverId=srv1`);
+
+    // 4. Backend 403 PlaybackBlockedHeader triggers modal without kicking user off foreign page
+    location.hash = `#/details?id=${otherMovieId}&serverId=srv1`;
+    windowObj.dispatchEvent('hashchange');
+    await windowObj.fetch(`/Items/${otherMovieId}/PlaybackInfo`, { method: 'POST' });
+    const modal3 = document.getElementById('jf-shareplay-playback-modal');
+    assert.ok(modal3, 'Expected backend 403 playback-blocked header to open modal');
+    assert.equal(location.hash, `#/details?id=${otherMovieId}&serverId=srv1`);
+
+    // 5. Click "前往登入" -> sets jf_guest_explicit_login, clears credentials, redirects to native login
+    modal3.querySelector('.jf-sp-playback-login-btn').dispatch('click');
+    assert.equal(windowObj.sessionStorage.getItem('jf_guest_explicit_login'), '1');
+    assert.equal(windowObj.localStorage.getItem('jellyfin_credentials'), null);
+    assert.equal(location.hash, '#/login.html?serverid=srv1');
+    assert.equal(location.reloaded, true);
+    assert.equal(document.getElementById('jf-shareplay-viewer-banner'), null);
 });

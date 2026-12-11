@@ -1,5 +1,6 @@
 using System.Text;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.SharePlay.Configuration;
 using Jellyfin.Plugin.SharePlay.Middleware;
 using Jellyfin.Plugin.SharePlay.Models;
 using Jellyfin.Plugin.SharePlay.Services;
@@ -372,6 +373,145 @@ public sealed class SharePlayAccessGuardMiddlewareTests
     }
 
     [Fact]
+    public async Task InvokeAsync_BrowseModeEnabled_AllowsReadOnlyLibraryAndItemBrowsing_BlocksOtherPlaybackDownloadsAndWrites()
+    {
+        var grant = CreateActiveGrant();
+        var otherSeriesId = Guid.Parse("77777777-1111-1111-1111-111111111111");
+        var otherPlaylistId = Guid.Parse("66666666-1111-1111-1111-111111111111");
+
+        // Allowed read-only browse + auth flow + in-scope playback
+        foreach (var (method, path, query) in new[]
+        {
+            ("GET", "/UserViews", $"?userId={ShareUserId:N}"),
+            ("GET", $"/Users/{ShareUserId:N}/Views", ""),
+            ("GET", $"/Users/{ShareUserId:N}/Items", "?IncludeItemTypes=Movie&Recursive=true"),
+            ("GET", "/Items", $"?ParentId={otherSeriesId:N}&IncludeItemTypes=Movie"),
+            ("GET", "/Items", "?searchTerm=inception"),
+            ("GET", "/Search/Hints", "?searchTerm=dune"),
+            ("GET", "/Items/Latest", $"?userId={ShareUserId:N}"),
+            ("GET", $"/Users/{ShareUserId:N}/Items/{OtherItemId:N}", ""),
+            ("GET", $"/Items/{OtherItemId:N}/Images/Primary", ""),
+            ("GET", "/Persons/Keanu%20Reeves/Images/Primary", ""),
+            ("GET", $"/Items/{OtherItemId:N}/Similar", ""),
+            ("GET", $"/Shows/{otherSeriesId:N}/Seasons", $"?userId={ShareUserId:N}"),
+            ("GET", $"/Shows/{otherSeriesId:N}/Episodes", ""),
+            ("GET", "/Shows/NextUp", $"?userId={ShareUserId:N}"),
+            ("GET", "/Genres", ""),
+            ("GET", "/Genres/Action", ""),
+            ("GET", $"/Playlists/{otherPlaylistId:N}/Items", ""),
+            ("GET", "/Users/Public", ""),
+            ("POST", "/Users/AuthenticateByName", ""),
+            ("POST", "/QuickConnect/Initiate", ""),
+            ("GET", "/QuickConnect/Connect", ""),
+            ("POST", $"/Items/{AllowedItemId:N}/PlaybackInfo", ""),
+            ("GET", $"/Videos/{AllowedItemId:N}/master.m3u8", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), grant, allowBrowseOtherItems: true);
+            Assert.True(nextCalled, $"Expected {method} {path}{query} to be allowed in browse mode");
+        }
+
+        // Blocked primary playback of non-shared items (403 + BlockedHeader + PlaybackBlockedHeader)
+        foreach (var (method, path) in new[]
+        {
+            ("POST", $"/Items/{OtherItemId:N}/PlaybackInfo"),
+            ("GET", $"/Videos/{OtherItemId:N}/stream"),
+            ("GET", $"/Videos/{OtherItemId:N}/master.m3u8"),
+            ("GET", $"/Audio/{OtherItemId:N}/stream"),
+            ("POST", "/LiveStreams/Open")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), grant, allowBrowseOtherItems: true);
+            Assert.False(nextCalled, $"Expected {method} {path} to be blocked in browse mode");
+            Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+            Assert.Equal("true", ctx.Response.Headers[SharePlayAccessGuardMiddleware.BlockedHeader]);
+            Assert.Equal("true", ctx.Response.Headers[SharePlayAccessGuardMiddleware.PlaybackBlockedHeader]);
+        }
+
+        // Blocked downloads, cross-user spoofing, sensitive admin/user routes, and writes (403 without PlaybackBlockedHeader)
+        foreach (var (method, path, query) in new[]
+        {
+            ("GET", $"/Items/{AllowedItemId:N}/Download", ""),
+            ("GET", $"/Items/{OtherItemId:N}/File", ""),
+            ("GET", $"/Users/{RealUserId:N}/Views", ""),
+            ("GET", $"/Users/{RealUserId:N}/Items", ""),
+            ("GET", "/Items", $"?userId={RealUserId:N}"),
+            ("GET", "/Users", ""),
+            ("GET", "/System/Configuration", ""),
+            ("GET", "/Sessions", ""),
+            ("GET", $"/Playlists/{otherPlaylistId:N}/Users", ""),
+            ("POST", "/QuickConnect/Authorize", ""),
+            ("POST", $"/UserFavoriteItems/{OtherItemId:N}", ""),
+            ("DELETE", $"/Items/{OtherItemId:N}", "")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path, query);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), grant, allowBrowseOtherItems: true);
+            Assert.False(nextCalled, $"Expected {method} {path}{query} to be blocked in browse mode");
+            Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+            Assert.Equal("true", ctx.Response.Headers[SharePlayAccessGuardMiddleware.BlockedHeader]);
+            Assert.False(ctx.Response.Headers.ContainsKey(SharePlayAccessGuardMiddleware.PlaybackBlockedHeader));
+        }
+
+        // ThemeMedia and Resume stay empty even in browse mode
+        foreach (var path in new[]
+        {
+            $"/Items/{OtherItemId:N}/ThemeMedia",
+            "/UserItems/Resume",
+            $"/Items/{OtherItemId:N}/ThemeSongs"
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext("GET", path);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), grant, allowBrowseOtherItems: true);
+            Assert.False(nextCalled);
+            Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_BrowseModeEnabled_ExpiredTokenStillReturns401OnBrowseRoutes()
+    {
+        var nextCalled = false;
+        var ctx = CreateContext("GET", "/UserViews");
+        await InvokeAsync(
+            CreateMiddleware(() => nextCalled = true),
+            ctx,
+            ShareAuth(),
+            activeGrant: null,
+            isKnownShareToken: true,
+            allowBrowseOtherItems: true);
+
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status401Unauthorized, ctx.Response.StatusCode);
+        Assert.Equal("true", ctx.Response.Headers[SharePlayAccessGuardMiddleware.ExpiredHeader]);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_StrictMode_BlocksAuthenticationFlowAndBrowseCatalog()
+    {
+        var grant = CreateActiveGrant();
+        foreach (var (method, path) in new[]
+        {
+            ("GET", "/Users/Public"),
+            ("POST", "/Users/AuthenticateByName"),
+            ("GET", "/Search/Hints")
+        })
+        {
+            var nextCalled = false;
+            var ctx = CreateContext(method, path);
+            await InvokeAsync(CreateMiddleware(() => nextCalled = true), ctx, ShareAuth(), grant, allowBrowseOtherItems: false);
+            Assert.False(nextCalled);
+            Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task InvokeAsync_RealAuthenticatedUser_PassesThroughUntouched()
     {
         var nextCalled = false;
@@ -544,7 +684,8 @@ public sealed class SharePlayAccessGuardMiddlewareTests
         ActiveShareGrantContext? activeGrant,
         bool isKnownShareToken = false,
         Mock<ITranscodeManager>? transcodeManager = null,
-        EncodingOptions? encodingOptions = null)
+        EncodingOptions? encodingOptions = null,
+        bool allowBrowseOtherItems = false)
     {
         var accountService = new Mock<IShareAccountService>();
         accountService.Setup(a => a.IsShareUser(ShareUserId)).Returns(true);
@@ -552,6 +693,12 @@ public sealed class SharePlayAccessGuardMiddlewareTests
         var linkService = new Mock<IShareLinkService>();
         linkService.Setup(l => l.TryResolveActiveGrant(authInfo.Token)).Returns(activeGrant);
         linkService.Setup(l => l.IsKnownShareToken(authInfo.Token)).Returns(activeGrant is not null || isKnownShareToken);
+
+        var configProvider = new Mock<ISharePlayConfigurationProvider>();
+        configProvider.SetupGet(c => c.Current).Returns(new PluginConfiguration
+        {
+            AllowBrowseOtherItems = allowBrowseOtherItems
+        });
 
         var serverConfig = new Mock<IServerConfigurationManager>();
         serverConfig.Setup(s => s.GetConfiguration("network")).Returns(new NetworkConfiguration { BaseUrl = string.Empty });
@@ -566,6 +713,7 @@ public sealed class SharePlayAccessGuardMiddlewareTests
             context,
             accountService.Object,
             linkService.Object,
+            configProvider.Object,
             serverConfig.Object,
             authContext.Object,
             transcode.Object);
