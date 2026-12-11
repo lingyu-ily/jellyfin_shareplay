@@ -129,9 +129,14 @@
                     </div>
 
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="DefaultSubtitleLanguagePreference">分享播放偏好字幕語言代碼（ISO 639-2，選填）</label>
-                        <input id="DefaultSubtitleLanguagePreference" type="text" is="emby-input" />
-                        <div class="fieldDescription">預設為 chi（中文）；可留空讓系統自動選擇，或填入如 chi、zho、eng、jpn 等語言代碼。</div>
+                        <label class="inputLabel inputLabelUnfocused" for="DefaultSubtitleLanguagePreference">分享播放偏好字幕語言代碼（依優先順序，逗號分隔，選填）</label>
+                        <input id="DefaultSubtitleLanguagePreference" type="text" is="emby-input" placeholder="zh-tw, zh-hant, zh-hk, zh-cn, zh-hans, chi, zho" />
+                        <div class="fieldDescription">依左至右順序備援匹配（支援 BCP-47 與 ISO 639-2，並會辨識同為 chi／zho 或外掛字幕軌道標題中的繁／簡體標記）。預設為「zh-tw, zh-hant, zh-hk, zh-cn, zh-hans, chi, zho」（繁體 → 簡體 → 其他中文）；可於後方加上如 eng、jpn 或 *（任意語言）作為後續備援，留空則不限制語言。</div>
+                        <div style="margin-top: 8px;">
+                            <button id="BtnResetDefaultSubtitleLanguages" is="emby-button" type="button" class="raised button-alt">
+                                <span>套用預設（繁體 → 簡體 → 其他中文）</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div>
@@ -161,6 +166,7 @@
         <script type="text/javascript">
             (function () {
                 var pluginId = 'd8e4a7c2-5b1f-4e93-a6c4-9f2b7e1d3a85';
+                var defaultSubtitleLanguageFallback = 'zh-tw, zh-hant, zh-hk, zh-cn, zh-hans, chi, zho';
                 var currentFilter = 'all';
                 var cachedLinks = [];
 
@@ -377,7 +383,7 @@
                         page.querySelector('#DefaultSubtitleMode').value = normalizeSubtitleMode(config.DefaultSubtitleMode);
                         page.querySelector('#DefaultSubtitleLanguagePreference').value = config.DefaultSubtitleLanguagePreference !== undefined && config.DefaultSubtitleLanguagePreference !== null
                             ? config.DefaultSubtitleLanguagePreference
-                            : 'chi';
+                            : defaultSubtitleLanguageFallback;
                         Dashboard.hideLoadingMsg();
                         loadStatus(page);
                         loadLinks(page);
@@ -387,6 +393,14 @@
                 pageEl.querySelector('#FilterAll').addEventListener('click', function () { setFilter(pageEl, 'all'); });
                 pageEl.querySelector('#FilterActive').addEventListener('click', function () { setFilter(pageEl, 'active'); });
                 pageEl.querySelector('#FilterInactive').addEventListener('click', function () { setFilter(pageEl, 'inactive'); });
+
+                pageEl.querySelector('#BtnResetDefaultSubtitleLanguages').addEventListener('click', function () {
+                    var input = pageEl.querySelector('#DefaultSubtitleLanguagePreference');
+                    if (input) {
+                        input.value = defaultSubtitleLanguageFallback;
+                        input.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                });
 
                 pageEl.querySelector('#BtnRefreshShareLinks').addEventListener('click', function () {
                     loadStatus(pageEl);

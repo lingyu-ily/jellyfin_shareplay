@@ -1,14 +1,14 @@
 {
   "category": "General",
-  "changelog": "Allow scoped Theme Control plugin endpoints (/ThemeControl/Items/{id}/Themes, /ThemeControl/Stream/{id}, and public assets) so SharePlay viewers can hear item theme songs within their authorized scope (and while browsing when AllowBrowseOtherItems is enabled) while strictly enforcing ExtraType.ThemeSong verification.",
+  "changelog": "Support ordered multi-language subtitle fallback preferences (defaulting to Traditional Chinese -> Simplified Chinese -> other Chinese: zh-tw, zh-hant, zh-hk, zh-cn, zh-hans, chi, zho) with MKV/external Chinese script title detection via an IMediaSourceManager decorator and updated dashboard settings.",
   "description": "Create time-limited share links so recipients can watch a specific video directly on Jellyfin's native item page without needing an account, with optional password protection, view count limits, and strict item-level isolation.",
   "guid": "d8e4a7c2-5b1f-4e93-a6c4-9f2b7e1d3a85",
   "name": "SharePlay",
   "overview": "Time-limited video share links with native Jellyfin item page playback, password protection, view limits, and strict single-item isolation.",
   "owner": "lingyu-ily",
   "targetAbi": "12.4.0.0",
-  "timestamp": "2026-12-11T03:07:00Z",
-  "version": "1.0.4.0",
+  "timestamp": "2026-12-11T05:01:00Z",
+  "version": "1.0.5.0",
   "status": "Active",
   "autoUpdate": false,
   "assemblies": [

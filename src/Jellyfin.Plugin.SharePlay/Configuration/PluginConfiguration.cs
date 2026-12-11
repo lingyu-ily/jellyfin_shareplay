@@ -73,14 +73,22 @@ public class PluginConfiguration : BasePluginConfiguration
     public string ExcludedCreatorUsernames { get; set; } = "jellyfin-guest";
 
     /// <summary>
+    /// Default ordered fallback list of preferred subtitle language codes:
+    /// Traditional Chinese (zh-tw, zh-hant, zh-hk) -> Simplified Chinese (zh-cn, zh-hans) -> other Chinese (chi, zho).
+    /// </summary>
+    public const string DefaultSubtitleLanguageFallbackPreference = "zh-tw, zh-hant, zh-hk, zh-cn, zh-hans, chi, zho";
+
+    /// <summary>
     /// Gets or sets the default subtitle playback mode applied to the managed SharePlay account.
     /// Defaults to <see cref="SubtitlePlaybackMode.Always"/> so shared videos automatically display subtitles when available.
     /// </summary>
     public SubtitlePlaybackMode DefaultSubtitleMode { get; set; } = SubtitlePlaybackMode.Always;
 
     /// <summary>
-    /// Gets or sets the preferred ISO 639-2 subtitle language code (e.g. <c>chi</c>, <c>zho</c>, <c>eng</c>)
-    /// applied to the managed SharePlay account. Leave empty to select any available subtitle track.
+    /// Gets or sets a comma-separated fallback list of preferred subtitle language codes
+    /// (BCP-47 or ISO 639-2, e.g. <c>zh-tw, zh-hant, zh-hk, zh-cn, zh-hans, chi, zho</c>)
+    /// applied in priority order to the managed SharePlay account. Leave empty to allow any language,
+    /// or append <c>*</c> as a final wildcard fallback.
     /// </summary>
-    public string DefaultSubtitleLanguagePreference { get; set; } = "chi";
+    public string DefaultSubtitleLanguagePreference { get; set; } = DefaultSubtitleLanguageFallbackPreference;
 }

@@ -251,9 +251,7 @@ public sealed class ShareAccountService : IShareAccountService, IDisposable
 
     private static string NormalizeSubtitleLanguage(string? configuredLanguage)
     {
-        return string.IsNullOrWhiteSpace(configuredLanguage)
-            ? string.Empty
-            : configuredLanguage.Trim();
+        return SharePlaySubtitleSelector.ResolvePrimaryJellyfinLanguageCode(configuredLanguage);
     }
 
     private async Task<User> EnsureManagedUserEntityAsync(

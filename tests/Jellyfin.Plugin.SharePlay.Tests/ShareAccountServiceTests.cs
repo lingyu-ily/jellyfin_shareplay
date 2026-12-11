@@ -46,7 +46,7 @@ public sealed class ShareAccountServiceTests
 
         Assert.NotNull(identity);
         Assert.Equal(SubtitlePlaybackMode.Always, managedUser.SubtitleMode);
-        Assert.Equal("chi", managedUser.SubtitleLanguagePreference);
+        Assert.Equal("zh-tw", managedUser.SubtitleLanguagePreference);
         Assert.False(managedUser.RememberSubtitleSelections);
         userManager.Verify(u => u.UpdateUserAsync(managedUser), Times.Once);
     }
@@ -80,7 +80,7 @@ public sealed class ShareAccountServiceTests
 
         // Update configuration and ensure ShareAccountService detects the change without stale cache.
         config.DefaultSubtitleMode = SubtitlePlaybackMode.Smart;
-        config.DefaultSubtitleLanguagePreference = "  eng  ";
+        config.DefaultSubtitleLanguagePreference = "  eng , jpn  ";
 
         await service.EnsureShareUserAsync(TestContext.Current.CancellationToken);
 
